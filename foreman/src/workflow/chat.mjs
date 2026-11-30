@@ -97,12 +97,15 @@ export function createChatWorkflow(ctx) {
     },
 
     // 归档会话：只支持账本会话（herdr pane 级 stop+close+清账本）；Router 当前会话拒绝。
-    async archive({ target } = {}) {
+    // 解析顺序：名字别名优先（稳定、确定性），target（sess id 等）兜底——首轮就失败的条目
+    // 没有 sessionId 别名，侧栏展示的 sess id 是时间窗兜底猜的，靠它解析会认错条目。
+    async archive({ target, name } = {}) {
       const t = String(target ?? "").trim()
-      if (!t) throw new Error("缺少要归档的会话")
+      const n = String(name ?? "").trim()
+      if (!t && !n) throw new Error("缺少要归档的会话")
       if (typeof ctx.session?.archive !== "function") throw new Error("当前载体不支持归档")
       const ledger = ledgerOf(ctx)
-      const entry = ledger?.resolve?.(t)
+      const entry = (n && ledger?.resolve?.(n)) || (t && ledger?.resolve?.(t)) || null
       if (!entry) throw new Error("只读围观的子智能体会话不在 foreman 账本里，不归档")
       const routerConv = routerRecordOf(new Book(ctx.cfg.stateFile)).convId ?? ""
       if (routerConv && ledger.resolve(routerConv)?.key === entry.key) {

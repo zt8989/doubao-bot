@@ -8,6 +8,8 @@ import path from "node:path"
 import { execShell } from "../src/util.mjs"
 import { createChatStreamSource } from "../src/chatstream.mjs"
 import { startConsoleHttp } from "../src/consolehttp.mjs"
+import { ZcodeLedger } from "../src/zcodedrv.mjs"
+import { createChatWorkflow } from "../src/workflow/chat.mjs"
 
 const SCHEMA = `
 CREATE TABLE session (id text primary key, parent_id text, title text, directory text, task_type text, time_created integer, time_updated integer);
@@ -83,6 +85,37 @@ test("数据源：会话树挂子、增量转录、未知会话只读、非 zcod
   const srcDws = createChatStreamSource({ ctx: { cfg: { ...cfg, agent: "dws" }, dws }, log: () => {} })
   assert.deepEqual((await srcDws.sessions()).nodes, [])
   assert.deepEqual((await srcDws.transcript("R", 0)).rows, [])
+})
+
+test("数据源：兜底只做展示不回写账本；归档靠名字别名解析首轮失败的会话", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fm-cs-fill-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const db = path.join(dir, "db.sqlite")
+  const now = Date.now()
+  // 库里有会话 S1；账本条目首轮就失败（卡权限），sessionId 空、别名只有 key/pane/名字。
+  const sqlFile = path.join(dir, "seed.sql")
+  fs.writeFileSync(sqlFile, `${SCHEMA}\nINSERT INTO session VALUES ('S1', '', '卡权限的会话', '/repo2', 'interactive', ${now - 5000}, ${now - 4000});`)
+  await execShell(`sqlite3 '${db}' < '${sqlFile}'`, { timeout: 30000 })
+  const stateFile = path.join(dir, "state.json")
+  fs.writeFileSync(stateFile, JSON.stringify({}))
+  const ledgerFile = path.join(dir, "zcode-sessions.json")
+  const ledger = new ZcodeLedger(ledgerFile)
+  ledger.put({ key: "e1", name: "卡权限的会话", sessionId: "", convId: "wX:p1", cwd: "/repo2", status: "error", updatedAt: now })
+
+  const src = createChatStreamSource({ ctx: { cfg: { agent: "zcode", stateFile, zcode: { dbPath: db } }, session: { ledger } }, log: () => {} })
+  const sess = await src.sessions()
+  assert.deepEqual(sess.nodes.map((n) => n.convId), ["S1"])
+  assert.equal(sess.nodes[0].inLedger, true)
+
+  // 兜底回查不回写账本：sess id 不进别名表（这种查询会认错条目，见 zcodedrv #latestSessionId 教训）。
+  assert.equal(ledger.resolve("S1"), null)
+  assert.equal(new ZcodeLedger(ledgerFile).resolve("S1"), null)
+
+  // 归档走名字别名（前端 POST 带 name）——修复前只认 sess id，error 会话清不掉。
+  const chat = createChatWorkflow({ cfg: { stateFile }, session: { ledger, archive: async (key) => ({ ok: true, key }) } })
+  const r = await chat.archive({ target: "S1", name: "卡权限的会话" })
+  assert.equal(r.ok, true)
+  assert.equal(r.archived, "卡权限的会话")
 })
 
 test("HTTP：三路由可用，SSE 推快照与增量，并发超限 429", { timeout: 30000 }, async (t) => {

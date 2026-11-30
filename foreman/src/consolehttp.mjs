@@ -326,7 +326,7 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
           return sendJson(res, 400, { ok: false, error: e.code || "bad_request", message: e.message })
         }
         const cmd = pathname === "/api/chat/clear" ? "chat clear" : "chat archive"
-        const result = await onRpc({ id: `http-${cmd}`, cmd, target: body?.conv })
+        const result = await onRpc({ id: `http-${cmd}`, cmd, target: body?.conv, name: body?.name })
         return sendJson(res, result?.ok === false ? 400 : 200, result)
       }
 

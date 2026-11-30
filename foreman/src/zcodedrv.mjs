@@ -124,7 +124,7 @@ function shQuote(s) {
 }
 
 // ---- 账本：名字 / 伪 id / convId / sessionId 互查，重启后仍可解析 ----
-class ZcodeLedger {
+export class ZcodeLedger {
   constructor(ledgerFile, log = () => {}) {
     this.file = ledgerFile
     this.log = log

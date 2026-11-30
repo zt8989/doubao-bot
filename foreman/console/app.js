@@ -2213,7 +2213,8 @@ class FmConsole extends LitElement {
       const res = await fetch("/api/chat/archive", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ conv }),
+        // name 一起传：error 会话等首轮就失败的条目没有 sessionId 别名，后端靠名字这个稳定别名解析。
+        body: JSON.stringify({ conv, name }),
       })
       const body = await res.json()
       if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`)

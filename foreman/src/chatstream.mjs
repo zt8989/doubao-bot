@@ -43,6 +43,8 @@ export function createChatStreamSource({ ctx, log = () => {} } = {}) {
           sid = (await zc.resolveSessionId({ directory: entry.cwd, sinceMs: entry.updatedAt })) || ""
         } catch {}
         resolved.set(entry.key, sid)
+        // 兜底结果只做展示用，不回写账本：这个查询没有上界也不消歧（zcodedrv #latestSessionId
+        // 的教训），会把同目录更新的会话认成自己的；归档等账本路径要靠稳定别名（名字）解析。
       }
       put(sid, entry.name, entry.status, entry.updatedAt)
     }
