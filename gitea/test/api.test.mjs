@@ -184,6 +184,52 @@ test("request：401 归一为 auth_required 且不泄露令牌", async () => {
   )
 })
 
+test("request：GET 网络级失败重试一次，第二次成功", async () => {
+  const fetchImpl = fakeFetch((_, n) => {
+    if (n === 1) throw new TypeError("fetch failed")
+    return json({ version: "1.23.0" })
+  })
+  const out = await request("/api/v1/version", { settings: SETTINGS, fetchImpl, retryDelay: 0 })
+  assert.deepEqual(out, { version: "1.23.0" })
+  assert.equal(fetchImpl.calls.length, 2)
+})
+
+test("request：非幂等方法网络级失败不重试，一次即抛", async () => {
+  const fetchImpl = fakeFetch(() => {
+    throw new TypeError("fetch failed")
+  })
+  await assert.rejects(
+    request("/api/v1/repos/o/r/issues", { method: "POST", body: { title: "t" }, settings: SETTINGS, fetchImpl, retryDelay: 0 }),
+    (e) => e instanceof GiteaApiError && e.code === "network_error" && /fetch failed/.test(e.message),
+  )
+  assert.equal(fetchImpl.calls.length, 1)
+})
+
+test("request：GET 两次网络级失败则抛出，共调用 2 次", async () => {
+  const fetchImpl = fakeFetch(({ path }) => {
+    if (path === "/api/v1/repos/yyzl/win-ai-harness/pulls") throw new TypeError("fetch failed")
+    return json([])
+  })
+  await assert.rejects(
+    request("/api/v1/repos/yyzl/win-ai-harness/pulls", { settings: SETTINGS, fetchImpl, retryDelay: 0 }),
+    (e) => e instanceof GiteaApiError && e.code === "network_error",
+  )
+  assert.equal(fetchImpl.calls.length, 2)
+})
+
+test("request：超时 abort 不重试", async () => {
+  const fetchImpl = fakeFetch(() => {
+    const e = new Error("This operation was aborted")
+    e.name = "AbortError"
+    throw e
+  })
+  await assert.rejects(
+    request("/api/v1/version", { settings: SETTINGS, fetchImpl, retryDelay: 0 }),
+    (e) => e instanceof GiteaApiError && e.code === "timeout",
+  )
+  assert.equal(fetchImpl.calls.length, 1)
+})
+
 test("createIssue：标签名字翻成 id，里程碑用数字 id", async () => {
   const fetchImpl = fakeFetch(({ method, path, body }) => {
     if (path === "/api/v1/repos/o/r/milestones") return json([{ id: 4, title: "1126" }])
