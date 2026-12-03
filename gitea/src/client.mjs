@@ -87,8 +87,9 @@ function buildUrl(baseUrl, pathname, query) {
 
 // request：一个出口做鉴权、超时、错误归一。body 为普通对象时按 JSON 提交，
 // 需要上传文件时调用方直接传 FormData（Content-Type 交给 fetch 自己带 boundary）。
-// GET/HEAD（幂等）首次未收到响应的网络级失败（连接池复用到被对端掐掉的空闲连接，
-// 抛 fetch failed）间隔 retryDelay 重试一次；超时 abort、HTTP 4xx/5xx、非幂等方法一次失败即抛。
+// GET/HEAD（幂等）首次网络级失败间隔 retryDelay 重试一次：fetch 未收到响应（fetch failed）
+// 或响应头已到但响应体中途断链（text() 抛 terminated）都算，重试是完整的重新请求；
+// 超时 abort、HTTP 4xx/5xx、非幂等方法一次失败即抛。
 export async function request(
   pathname,
   { method = "GET", query, body, settings, timeout = 30000, fetchImpl = globalThis.fetch, retryDelay = 1500 } = {},
@@ -107,11 +108,13 @@ export async function request(
 
   const canRetry = method === "GET" || method === "HEAD"
   let resp
+  let text = ""
   for (let attempt = 1; ; attempt++) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeout)
     try {
       resp = await fetchImpl(url, { method, headers, body: payload, signal: controller.signal })
+      text = await resp.text()
       break
     } catch (e) {
       const isTimeout = e?.name === "AbortError"
@@ -119,7 +122,7 @@ export async function request(
         await new Promise((resolve) => setTimeout(resolve, retryDelay))
         continue
       }
-      const code = e?.name === "AbortError" ? "timeout" : "network_error"
+      const code = isTimeout ? "timeout" : "network_error"
       throw new GiteaApiError(`请求 Gitea 失败（${method} ${url.pathname}）：${e?.message ?? e}`, {
         code,
         path: url.pathname,
@@ -129,7 +132,6 @@ export async function request(
     }
   }
 
-  const text = await resp.text()
   let data = null
   if (text) {
     try {

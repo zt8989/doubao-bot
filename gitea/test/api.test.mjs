@@ -230,6 +230,42 @@ test("request：超时 abort 不重试", async () => {
   assert.equal(fetchImpl.calls.length, 1)
 })
 
+// 响应头已收到、响应体中途断链的 Response：text() 抛 TypeError terminated（线上 mergeWatch 实证场景）。
+function bodyBrokenResponse() {
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"version"'))
+      controller.error(new TypeError("terminated"))
+    },
+  })
+  return new Response(stream, { status: 200, headers: { "content-type": "application/json" } })
+}
+
+test("request：GET 响应体断链（terminated）重试一次，第二次成功", async () => {
+  const fetchImpl = fakeFetch((_, n) => (n === 1 ? bodyBrokenResponse() : json({ version: "1.23.0" })))
+  const out = await request("/api/v1/version", { settings: SETTINGS, fetchImpl, retryDelay: 0 })
+  assert.deepEqual(out, { version: "1.23.0" })
+  assert.equal(fetchImpl.calls.length, 2)
+})
+
+test("request：GET 响应体两次断链则抛 network_error，共调用 2 次", async () => {
+  const fetchImpl = fakeFetch(() => bodyBrokenResponse())
+  await assert.rejects(
+    request("/api/v1/version", { settings: SETTINGS, fetchImpl, retryDelay: 0 }),
+    (e) => e instanceof GiteaApiError && e.code === "network_error" && /terminated/.test(e.message),
+  )
+  assert.equal(fetchImpl.calls.length, 2)
+})
+
+test("request：非幂等方法响应体断链不重试，一次即抛", async () => {
+  const fetchImpl = fakeFetch(() => bodyBrokenResponse())
+  await assert.rejects(
+    request("/api/v1/repos/o/r/issues", { method: "POST", body: { title: "t" }, settings: SETTINGS, fetchImpl, retryDelay: 0 }),
+    (e) => e instanceof GiteaApiError && e.code === "network_error",
+  )
+  assert.equal(fetchImpl.calls.length, 1)
+})
+
 test("createIssue：标签名字翻成 id，里程碑用数字 id", async () => {
   const fetchImpl = fakeFetch(({ method, path, body }) => {
     if (path === "/api/v1/repos/o/r/milestones") return json([{ id: 4, title: "1126" }])
