@@ -501,3 +501,89 @@ test("FeishuGateway.onMessage：图片下载落盘并入箱（payload.imagePath�
   assert.equal(enqueued.length, 1)
   assert.ok(logs.some((m) => m.includes("飞书图片下载失败")))
 })
+
+// ---- 开工表态（openclaw/hermes 式）：入站加 working emoji，回复发出后撤 ----
+
+test("FeishuGateway：入站即开工表态（reaction_id 落账本），发送回复后撤掉", async () => {
+  const { stateFile } = tmpCtx()
+  const enqueued = []
+  const reactions = []
+  const deletions = []
+  const gw = new FeishuGateway({
+    cfg: { stateFile, feishu: feishuCfg() },
+    ctx: { inbox: { enqueue: (e) => enqueued.push(e) } },
+    log: () => {},
+  })
+  gw.botOpenId = "ou_bot"
+  gw.client = {
+    im: {
+      v1: {
+        message: { create: async () => ({ code: 0, data: { message_id: "om_out" } }) },
+        messageReaction: {
+          create: async ({ path, data }) => {
+            reactions.push({ messageId: path.message_id, emoji: data.reaction_type.emoji_type })
+            return { code: 0, data: { reaction_id: `re_${reactions.length}` } }
+          },
+          delete: async ({ path }) => {
+            deletions.push(path)
+            return { code: 0 }
+          },
+        },
+      },
+    },
+  }
+  await gw.onMessage(evt({ chat_type: "p2p", chat_id: "oc_dm", message_id: "om_w1" }))
+  assert.deepEqual(reactions, [{ messageId: "om_w1", emoji: "OnIt" }])
+  assert.equal(enqueued.length, 1, "表态失败与否都不拦入箱")
+  assert.equal(gw.working.get("om_w1").reactionId, "re_1")
+  const st = JSON.parse(fs.readFileSync(stateFile, "utf8")).feishu
+  assert.equal(st.working.om_w1.reactionId, "re_1")
+  assert.equal(st.working.om_w1.chatId, "oc_dm")
+
+  // 回复发到同一会话：撤表态 + 清账本
+  await gw.sendOutbound({ chatId: "oc_dm", text: "好了" })
+  assert.deepEqual(deletions, [{ message_id: "om_w1", reaction_id: "re_1" }])
+  assert.equal(gw.working.size, 0)
+  const st2 = JSON.parse(fs.readFileSync(stateFile, "utf8")).feishu
+  assert.deepEqual(st2.working, {})
+
+  // 表态失败（emoji 不存在）：入箱照常
+  gw.client.im.v1.messageReaction.create = async () => ({ code: 230001, msg: "invalid emoji" })
+  const logs = []
+  gw.log = (m) => logs.push(m)
+  await gw.onMessage(evt({ chat_type: "p2p", chat_id: "oc_dm", message_id: "om_w2" }))
+  assert.equal(enqueued.length, 2)
+  assert.ok(logs.some((m) => m.includes("开工表态失败")))
+})
+
+test("FeishuGateway：重启接管未撤的表态；24h 未回复的旧表态随发送顺带清理", async () => {
+  const { stateFile } = tmpCtx()
+  const deletions = []
+  const gw = new FeishuGateway({
+    cfg: { stateFile, feishu: feishuCfg() },
+    ctx: {},
+    log: () => {},
+  })
+  gw.client = {
+    im: { v1: {
+      message: { create: async () => ({ code: 0, data: { message_id: "om_out" } }) },
+      messageReaction: { delete: async ({ path }) => { deletions.push(path); return { code: 0 } } },
+    } },
+  }
+  // 模拟上次服务遗留：一条等回复的（2h 前）、一条 agent 没回的（25h 前，过期）
+  const at = (hoursAgo) => new Date(Date.now() - hoursAgo * 3600 * 1000).toISOString()
+  const book = new (await import("../src/book.mjs")).Book(stateFile)
+  book.data.feishu = { working: {
+    om_pending: { reactionId: "re_p", chatId: "oc_dm", at: at(2) },
+    stale: { reactionId: "re_s", chatId: "oc_other", at: at(25) },
+  } }
+  book.save()
+  // start() 的恢复段：从账本把未撤的表态接回内存（这里手工模拟，不真连 WS）
+  for (const [messageId, v] of Object.entries(JSON.parse(fs.readFileSync(stateFile, "utf8")).feishu.working)) {
+    gw.working.set(messageId, { reactionId: v.reactionId, chatId: v.chatId, at: v.at })
+  }
+  // 回复发到 oc_dm：撤 om_pending；过期的 stale 虽在别的会话也顺带撤掉
+  await gw.sendOutbound({ chatId: "oc_dm", text: "回复了" })
+  assert.deepEqual(deletions.map((d) => d.message_id).sort(), ["om_pending", "stale"])
+  assert.equal(gw.working.size, 0)
+})

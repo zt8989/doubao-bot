@@ -141,6 +141,9 @@ export class FeishuGateway {
     this.feishuCfg = cfg.feishu ?? {}
     this.dedup = new MessageDedup()
     this.ws = null
+    // 开工表态（openclaw/hermes 式）：messageId → { reactionId, chatId, at }；
+    // reaction_id 落账本 feishu.working，服务重启后也能撤。
+    this.working = new Map()
     this.status = { running: false, error: "", lastInboundAt: "", accepted: 0, rejected: 0, duplicates: 0, processing: null }
   }
 
@@ -200,6 +203,11 @@ export class FeishuGateway {
     await ws.start({ eventDispatcher: dispatcher })
     // @ 识别要机器人自己的 open_id：启动时用凭据自动获取，省掉手配 botName/botOpenId。
     this.botOpenId = await this.resolveBotOpenId()
+    // 重启前还没等到回复的开工表态重新接管（回复发出后照常撤）。
+    const savedWorking = feishuState(new Book(this.cfg.stateFile)).working ?? {}
+    for (const [messageId, v] of Object.entries(savedWorking)) {
+      if (v?.reactionId) this.working.set(String(messageId), { reactionId: String(v.reactionId), chatId: String(v.chatId ?? ""), at: String(v.at ?? "") })
+    }
     this.status.running = true
     this.status.error = ""
     this.log(`飞书通道已启动：${appId}（长连接收消息，私聊 ${this.feishuCfg.allowUsers.length ? this.feishuCfg.allowUsers.length + " 人白名单" : "放行"} · 全收群 ${this.feishuCfg.groups.high.length} · 其余群 @ 响应）`)
@@ -228,7 +236,65 @@ export class FeishuGateway {
       data: { receive_id: receiveId, msg_type: "text", content: JSON.stringify({ text: body }) },
     })
     if (r?.code !== 0) throw new Error(`飞书外发失败：code=${r?.code} ${r?.msg || "未知错误"}`)
+    // 回复已送达：撤掉该会话的开工表态（agent 不回复的消息由 24h 过期兑底清理）。
+    try {
+      await this.clearWorkingFor(receiveId)
+    } catch {}
     return r?.data ?? {}
+  }
+
+  // 入站消息开工表态：加 feishu.workingEmoji（默认 OnIt/在做），回复发出后由 sendOutbound 撤。
+  // 表态是体验层，任何失败都不拦消息处理；reaction_id 同步落账本，重启不丢。
+  async markWorking(verdict) {
+    if (!this.client) return
+    try {
+      const r = await this.client.im.v1.messageReaction.create({
+        path: { message_id: verdict.messageId },
+        data: { reaction_type: { emoji_type: this.feishuCfg.workingEmoji || "OnIt" } },
+      })
+      if (r?.code !== 0) throw new Error(`code=${r?.code} ${r?.msg || "未知错误"}`)
+      const record = { reactionId: String(r?.data?.reaction_id ?? ""), chatId: String(verdict.chatId ?? ""), at: nowIso() }
+      this.working.set(verdict.messageId, record)
+      const book = new Book(this.cfg.stateFile)
+      book.reload()
+      const st = feishuState(book)
+      st.working = { ...(st.working ?? {}), [verdict.messageId]: record }
+      book.save()
+    } catch (e) {
+      this.log(`飞书开工表态失败（不影响消息处理）：${e?.message || e}（${verdict.messageId}）`)
+    }
+  }
+
+  // 撤掉某会话的开工表态；顺带清理超过 24h 没等到回复的旧表态（agent 不回复也不能永远挂着「工作中」）。
+  async clearWorkingFor(chatId) {
+    if (!this.client || !this.working.size) return
+    const stale = [...this.working.entries()].filter(([, v]) => {
+      const at = Date.parse(v.at)
+      return Number.isFinite(at) && Date.now() - at > 24 * 3600 * 1000
+    })
+    const targets = new Map([...this.working.entries()].filter(([, v]) => v.chatId === chatId))
+    for (const [k, v] of stale) if (!targets.has(k)) targets.set(k, v)
+    if (!targets.size) return
+    const book = new Book(this.cfg.stateFile)
+    book.reload()
+    const st = feishuState(book)
+    const persisted = { ...(st.working ?? {}) }
+    for (const [messageId, v] of targets) {
+      try {
+        if (v.reactionId) {
+          const r = await this.client.im.v1.messageReaction.delete({ path: { message_id: messageId, reaction_id: v.reactionId } })
+          if (r?.code !== 0) throw new Error(`code=${r?.code} ${r?.msg || "未知错误"}`)
+        }
+      } catch (e) {
+        // 单条撤失败不推其它条；留账下次回复/过期再试。
+        this.log(`飞书撤开工表态失败（留待下次）：${e?.message || e}（${messageId}）`)
+        continue
+      }
+      this.working.delete(messageId)
+      delete persisted[messageId]
+    }
+    st.working = persisted
+    book.save()
   }
 
   // 租户凭证 → 机器人信息 → bot open_id。失败不挡启动：回落到配置里的 botName/botOpenId，
@@ -313,6 +379,7 @@ export class FeishuGateway {
         }
       }
       const inboxText = imagePath ? `${verdict.text} 图片已保存到：${imagePath}` : verdict.text
+      await this.markWorking(verdict)
       // 诊断留痕：最近一次回复目标 + 入站时间。回复发到哪由 router agent 看来源说明后
       // 自己调 foreman send 入 Outbox（deliver 包装带 chatId 与建议命令），这里不再记账本环。
       const clientId = `feishu-${verdict.messageId}`.slice(0, 128)

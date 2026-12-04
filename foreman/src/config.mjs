@@ -223,6 +223,7 @@ export const DEFAULTS = {
     botName: "",
     botOpenId: "",
     replyPollSeconds: 5,
+    workingEmoji: "OnIt",
   },
   // 定时检查的工作时间窗：只在工作日 8:30–18:30 跑轮询（enabled:false 或整段省略 = 全天跑）。
   // offUntil 是临时闭嘴时间点，到点自动恢复。
@@ -333,6 +334,7 @@ export function normalizeFeishuSection(raw = {}) {
     botName: String(feishu.botName ?? "").trim(),
     botOpenId: String(feishu.botOpenId ?? "").trim(),
     replyPollSeconds: 5,
+    workingEmoji: "OnIt",
   }
   const domain = String(feishu.domain ?? "feishu").trim().toLowerCase()
   if (!["feishu", "lark"].includes(domain)) throw new Error(`配置项 feishu.domain 只支持 feishu|lark，现在是：${feishu.domain}`)
@@ -343,6 +345,8 @@ export function normalizeFeishuSection(raw = {}) {
   const seconds = Number(feishu.replyPollSeconds ?? 5)
   if (!Number.isFinite(seconds) || seconds <= 0) throw new Error(`配置项 feishu.replyPollSeconds 要是正数，现在是：${feishu.replyPollSeconds}`)
   out.replyPollSeconds = Math.floor(seconds)
+  // 开工表态 emoji（openclaw/hermes 式）：入站消息加它，回复发出后撤。默认飞书快捷表情 OnIt（在做）。
+  out.workingEmoji = String(feishu.workingEmoji ?? "OnIt").trim() || "OnIt"
   if (out.enabled && (!out.appId || !out.appSecret)) throw new Error("配置项 feishu.enabled=true 时 appId/appSecret 必填")
   return out
 }

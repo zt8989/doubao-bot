@@ -170,6 +170,8 @@ foreman outbox run                 # 排障时手动消费一轮
 - **收谁**：私聊默认放行（`allowUsers` 配了就只收名单内的 `open_id`，拒收日志会带出 sender 供照抄）；
   群聊默认只有 **@机器人** 才收（机器人 open_id 启动时自动获取，`botName`/`botOpenId` 仅作手动兜底）；
   `groups.high` 是全收群。图片消息已支持：拉原图落盘到 `~/.foreman/feishu-images/`，连同文件路径一起交 router agent（用 Read 看图）；其余非文本消息（文件/富文本/音视频）暂不收，原因记 `service.log`。
+- **开工表态**（openclaw/hermes 式）：入站消息当场加 emoji（默认快捷表情 `OnIt`/在做，可配 `feishu.workingEmoji`），
+  回复发到该会话后自动撤掉；agent 没回的 24h 后顺带清理。reaction_id 落账本 `feishu.working`，重启不丢。
 - **回复发给谁**：目标跟着最近一条飞书入站消息走——私聊发回发件人、群聊发回群；Chat UI / 控制台来的消息不改目标。
   推送断点记在状态文件（`feishu.lastPushedId`），重启不重推；首次启用或 router 会话重建时**只锚定不回放**，
   锚定当刻已存在的最后一条回复不会被推。
