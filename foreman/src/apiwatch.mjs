@@ -125,6 +125,81 @@ export function judgeSessionName(at = new Date()) {
   return `foreman-接口巡检-${stamp}`
 }
 
+// 判官会话发完群通知就是终态，留在侧边栏只会越积越多（用户要求：完成即清理）。
+// 归档失败里「会话已不在侧边栏」不算失败——与 archiveMergedNotices 同一口径。
+const SESSION_GONE = /侧边栏里没有任务/
+export const judgeSessionPrefix = "foreman-接口巡检-"
+
+function forgetJudge(ctx, name) {
+  const judges = ctx.state?.apiWatch?.judges
+  if (Array.isArray(judges)) ctx.state.apiWatch.judges = judges.filter((n) => n !== name)
+}
+
+// 归档一条判官会话；成功（或确认已消失）就把它从 state.apiWatch.judges 摘掉。
+// 返回 true = 不再需要盯。还在跑的绝不能归档（会硬收正在跑的 pane），调用方要先看 status。
+async function archiveJudge(ctx, name, via, log = () => {}) {
+  try {
+    await ctx.session.archive(name)
+    log(`判官会话已归档（${via}）：${name}`)
+  } catch (e) {
+    const msg = String(e?.message ?? e ?? "")
+    if (!SESSION_GONE.test(msg)) {
+      log(`归档判官会话 ${name} 失败：${msg.slice(0, 120)}（留账，下一轮接口巡检再试）`)
+      return false
+    }
+    log(`判官会话 ${name} 已不在侧边栏（手动收过或早归档），收掉记录`)
+  }
+  forgetJudge(ctx, name)
+  return true
+}
+
+// 投递成功后挂的内存监视器（主路径）：每 pollMs 看一眼 status，收工/出错即归档，
+// 超过 maxWaitMs 放弃监视（兜底交给 apiWatchOnce 每轮开扫前的扫描）。
+// unref 定时器：不阻砎服务退出。export 仅为测试。
+export function monitorJudgeSession(ctx, name, { pollMs = 60000, maxWaitMs = 2 * 60 * 60 * 1000 } = {}) {
+  const log = ctx.log ?? (() => {})
+  const started = Date.now()
+  const timer = setInterval(() => {
+    if (Date.now() - started > maxWaitMs) {
+      clearInterval(timer)
+      log(`判官会话 ${name} 超过 2 小时没收工，不再盯（留账，下一轮接口巡检兜底归档）`)
+      return
+    }
+    ctx.session.status(name).then((st) => {
+      if (st?.status === "running") return
+      clearInterval(timer)
+      return archiveJudge(ctx, name, "监视器", log)
+    }).catch((e) => {
+      // 会话没了（手动收过）：收掉记录停止盯；其它瞬时错误下轮再看。
+      if (SESSION_GONE.test(String(e?.message ?? e ?? ""))) {
+        clearInterval(timer)
+        forgetJudge(ctx, name)
+        log(`判官会话 ${name} 已不在侧边栏，停止盯梢`)
+      }
+    })
+  }, pollMs)
+  timer.unref?.()
+  return timer
+}
+
+// 兕底扫描：服务重启会把监视器丢了，判官会话名都留存在 state.apiWatch.judges，
+// 每轮 apiWatchOnce 开扫前把还挂着的逐条看一遍，收工的补归档。export 仅为测试。
+export async function sweepFinishedJudges(ctx) {
+  const pending = [...(ctx.state?.apiWatch?.judges ?? [])]
+  const log = ctx.log ?? (() => {})
+  for (const name of pending) {
+    let st
+    try {
+      st = await ctx.session.status(name)
+    } catch (e) {
+      if (SESSION_GONE.test(String(e?.message ?? e ?? ""))) await archiveJudge(ctx, name, "兕底", log)
+      continue
+    }
+    if (st?.status === "running") continue
+    await archiveJudge(ctx, name, "兕底", log)
+  }
+}
+
 // Worker 直连处理器：把候选事件投给一条独立判官会话（yolo TUI，openNew 同 runAgentSchedule）。
 // spawn 失败 throw → Inbox fail() 自动重试；重跑重复通知由 outbox dedupeKey 兜底。
 export async function deliverApiBreakCandidates(ctx, event) {
@@ -136,6 +211,15 @@ export async function deliverApiBreakCandidates(ctx, event) {
   const delivered = await ctx.session.openNew({ name, prompt: judgePrompt({ prs, chatIds }), noWait: true })
   if (delivered?.ok === false) throw new Error(delivered.error || "判官会话投递失败")
   ctx.log?.(`接口变更判官会话已启动：${name}（${prs.length} 条候选）`)
+  // 完成即清理：挂监视器（收工 60 秒内归档），名字留 state.apiWatch.judges，
+  // 服务重启丢失监视器时由每轮 apiWatchOnce 兜底扫描补收。
+  if (ctx.state) {
+    const apiWatchState = ctx.state.apiWatch ?? (ctx.state.apiWatch = {})
+    apiWatchState.judges = [...new Set([...(apiWatchState.judges ?? []), name])]
+  }
+  if (typeof ctx.session?.status === "function" && typeof ctx.session?.archive === "function") {
+    monitorJudgeSession(ctx, name)
+  }
   return { ok: true, spawned: name, convId: String(delivered?.convId ?? "") }
 }
 
@@ -150,6 +234,8 @@ export async function apiWatchOnce(ctx, { force = false } = {}) {
   if (state.apiWatch.polling) return { ok: true, skipped: "busy" }
   state.apiWatch.polling = true
   try {
+    // 先兕底上一轮留下的判官会话（重启后监视器丢了就靠这里补归档），再扫新候选。
+    if (ctx.session && typeof ctx.session.status === "function") await sweepFinishedJudges(ctx)
     // repos：配了用配的（owner/name 字符串数组），没配 = 全部产品工程。
     const repoNames = (section.repos.length ? section.repos : (cfg.repos ?? []).map((r) => r.repo))
       .map((r) => String(r ?? "").trim()).filter(Boolean)

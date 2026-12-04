@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { apiWatchOnce, judgePrompt, judgeSessionName, deliverApiBreakCandidates, touchesInterface, diffFiles } from "../src/apiwatch.mjs"
+import { apiWatchOnce, judgePrompt, judgeSessionName, judgeSessionPrefix, deliverApiBreakCandidates, monitorJudgeSession, sweepFinishedJudges, touchesInterface, diffFiles } from "../src/apiwatch.mjs"
 import { Book } from "../src/book.mjs"
 
 const CONTROLLER_DIFF = [
@@ -210,4 +210,79 @@ test("judgeSessionName：时间戳命名", () => {
   // 本地时区的 2026-11-27 10:30 → 20261127-1030（用带时区偏移的本地时间构造）
   const at = new Date(2026, 10, 27, 10, 30)
   assert.equal(judgeSessionName(at), "foreman-接口巡检-20261127-1030")
+})
+
+// ---- 判官会话完成即清理：投递留账 + 挂监视器 + 兜底扫描 ----
+
+const judgeCtx = ({ statusImpl, archiveImpl } = {}) => {
+  const archived = []
+  const ctx = {
+    state: { apiWatch: {} },
+    log: () => {},
+    session: {
+      openNew: async (args) => ({ ok: true, convId: "conv-1", name: args.name }),
+      status: statusImpl ?? (async () => ({ status: "finished" })),
+      archive: async (target) => {
+        archived.push(target)
+        return archiveImpl ? archiveImpl(target) : { ok: true }
+      },
+    },
+  }
+  return { ctx, archived }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+test("deliverApiBreakCandidates：判官会话留账 state.apiWatch.judges 并挂监视器", async () => {
+  const { ctx } = judgeCtx({ statusImpl: async () => ({ status: "running" }) })
+  const r = await deliverApiBreakCandidates(ctx, {
+    payload: { chatIds: ["oc_group1"], prs: [{ repo: "o/r", number: 1, title: "T", diff: CONTROLLER_DIFF }] },
+  })
+  assert.equal(r.ok, true)
+  assert.match(r.spawned, /^foreman-接口巡检-\d{8}-\d{4}$/)
+  assert.deepEqual(ctx.state.apiWatch.judges, [r.spawned])
+})
+
+test("monitorJudgeSession：收工即归档并从账本摘除；running 不动", async () => {
+  const { ctx, archived } = judgeCtx({ statusImpl: async () => ({ status: "finished" }) })
+  ctx.state.apiWatch.judges = ["foreman-接口巡检-20261204-1013"]
+  monitorJudgeSession(ctx, "foreman-接口巡检-20261204-1013", { pollMs: 10 })
+  await sleep(80)
+  assert.deepEqual(archived, ["foreman-接口巡检-20261204-1013"])
+  assert.deepEqual(ctx.state.apiWatch.judges, [])
+
+  // 还在跑：不归档、留账
+  const run = judgeCtx({ statusImpl: async () => ({ status: "running" }) })
+  run.ctx.state.apiWatch.judges = ["foreman-接口巡检-20261204-1014"]
+  monitorJudgeSession(run.ctx, "foreman-接口巡检-20261204-1014", { pollMs: 10, maxWaitMs: 40 })
+  await sleep(120)
+  assert.deepEqual(run.archived, [])
+  assert.deepEqual(run.ctx.state.apiWatch.judges, ["foreman-接口巡检-20261204-1014"])
+})
+
+test("sweepFinishedJudges：收工的补归档，running 留账；会话已消失的收记录", async () => {
+  const statuses = {
+    "foreman-接口巡检-20261204-1001": { status: "finished" },
+    "foreman-接口巡检-20261204-1002": { status: "running" },
+    "foreman-接口巡检-20261204-1003": null, // status 报「侧边栏里没有任务」
+  }
+  const archived = []
+  const ctx = {
+    state: { apiWatch: { judges: Object.keys(statuses) } },
+    log: () => {},
+    session: {
+      status: async (name) => {
+        const st = statuses[name]
+        if (st === null) throw new Error("侧边栏里没有任务")
+        return st
+      },
+      archive: async (target) => {
+        if (target === "foreman-接口巡检-20261204-1003") throw new Error("侧边栏里没有任务")
+        archived.push(target)
+      },
+    },
+  }
+  await sweepFinishedJudges(ctx)
+  assert.deepEqual(archived.sort(), ["foreman-接口巡检-20261204-1001"])
+  assert.deepEqual(ctx.state.apiWatch.judges, ["foreman-接口巡检-20261204-1002"])
 })
