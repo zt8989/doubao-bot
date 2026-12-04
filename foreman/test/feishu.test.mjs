@@ -115,10 +115,10 @@ test("classifyInbound：群聊默认 @ 响应，groups.high 全收；allowUsers 
   assert.match(stranger.reason, /白名单/)
 })
 
-test("classifyInbound：非文本与缺 id 拒收", () => {
+test("classifyInbound：非文本与缺 id 拒收（图片已改为放行，见图片入站用例）", () => {
   const cfg = feishuCfg()
-  const image = evt({ message_type: "image", body: { content: JSON.stringify({ image_key: "img_1" }) } })
-  assert.equal(classifyInbound(cfg, image).accept, false)
+  const file = evt({ message_type: "file", body: { content: JSON.stringify({ file_key: "f_1" }) } })
+  assert.equal(classifyInbound(cfg, file).accept, false)
   const noId = evt({ message_id: "" })
   assert.equal(classifyInbound(cfg, noId).accept, false)
 })
@@ -408,4 +408,96 @@ test("FeishuGateway.sendOutbound：同 app 直发，chat_id/open_id 二选一，
   // 通道没起：明确报错
   const off = new FeishuGateway({ cfg: { feishu: feishuCfg() }, ctx: {}, log: () => {} })
   await assert.rejects(() => off.sendOutbound({ chatId: "oc_x", text: "y" }), /未启动/)
+})
+
+// ---- 图片入站：分类放行 + 下载落盘 + 入箱带路径（worker 连同路径交 router）----
+
+test("classifyInbound：图片消息放行并带 image_key；缺 key、机器人回声图片照旧拒", () => {
+  const cfg = feishuCfg()
+  const image = evt({
+    chat_type: "p2p",
+    chat_id: "oc_dm",
+    message_type: "image",
+    content: JSON.stringify({ image_key: "img_v3_abc" }),
+  })
+  const ok = classifyInbound(cfg, image)
+  assert.equal(ok.accept, true)
+  assert.equal(ok.imageKey, "img_v3_abc")
+  assert.equal(ok.text, "[图片]")
+
+  const noKey = evt({ chat_type: "p2p", chat_id: "oc_dm", message_type: "image", content: "{}" })
+  assert.equal(classifyInbound(cfg, noKey).accept, false)
+
+  const echo = evt({
+    chat_type: "p2p",
+    chat_id: "oc_dm",
+    message_type: "image",
+    content: JSON.stringify({ image_key: "img_v3_abc" }),
+    sender: { sender_id: { open_id: "ou_bot" } },
+  })
+  const denied = classifyInbound(cfg, echo, { botOpenId: "ou_bot" })
+  assert.equal(denied.accept, false)
+  assert.match(denied.reason, /回声/)
+
+  // 其它类型（文件）仍旧拒收，文案改为文本或图片
+  const file = evt({ chat_type: "p2p", chat_id: "oc_dm", message_type: "file", content: "{}" })
+  const fileVerdict = classifyInbound(cfg, file)
+  assert.equal(fileVerdict.accept, false)
+  assert.match(fileVerdict.reason, /文本或图片/)
+})
+
+test("FeishuGateway.onMessage：图片下载落盘并入箱（payload.imagePath），失败不入箱", async () => {
+  const { dir, stateFile } = tmpCtx()
+  const enqueued = []
+  const logs = []
+  const gateway = new FeishuGateway({
+    cfg: { stateFile, feishu: feishuCfg() },
+    ctx: { inbox: { enqueue: (e) => enqueued.push(e) } },
+    log: (m) => logs.push(m),
+  })
+  gateway.client = {
+    im: {
+      v1: {
+        messageResource: {
+          get: async ({ path: p }) => ({
+            headers: { "content-type": "image/png" },
+            writeFile: async (filePath) => {
+              assert.equal(filePath, path.join(dir, "feishu-images", `${p.message_id}.png`))
+              fs.writeFileSync(filePath, "fake-png-bytes")
+            },
+          }),
+        },
+      },
+    },
+  }
+  gateway.botOpenId = "ou_bot"
+  const image = evt({
+    chat_type: "p2p",
+    chat_id: "oc_dm",
+    message_id: "om_img1",
+    message_type: "image",
+    content: JSON.stringify({ image_key: "img_v3_abc" }),
+  })
+  await gateway.onMessage(image)
+  assert.equal(enqueued.length, 1)
+  const saved = path.join(dir, "feishu-images", "om_img1.png")
+  assert.equal(fs.existsSync(saved), true)
+  const event = enqueued[0]
+  assert.equal(event.payload.imagePath, saved)
+  assert.equal(event.payload.messageType, "image")
+  assert.ok(event.text.includes(saved))
+
+  // 下载失败：重试后放弃，不入箱、落日志
+  gateway.client.im.v1.messageResource.get = async () => {
+    throw new Error("网络抖了")
+  }
+  await gateway.onMessage(evt({
+    chat_type: "p2p",
+    chat_id: "oc_dm",
+    message_id: "om_img2",
+    message_type: "image",
+    content: JSON.stringify({ image_key: "img_v3_x" }),
+  }))
+  assert.equal(enqueued.length, 1)
+  assert.ok(logs.some((m) => m.includes("飞书图片下载失败")))
 })

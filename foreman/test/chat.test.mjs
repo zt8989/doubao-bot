@@ -51,6 +51,15 @@ test("noticeOf：飞书来源附来源说明与建议回复命令，控制台消
   assert.match(group, /本条来自飞书群聊，chatId=oc_high/)
   // 控制台消息与缺 chatId 的来源：只有标记头，不带尾巴（回复留在控制台）
   const consoleMsg = noticeOf({ text: "控制台问的", payload: { source: "chat-ui", clientId: "c1" } })
+
+  // 图片消息：包装里点明图片文件路径，让 router agent 用 Read 看图
+  const image = noticeOf({
+    text: "[图片] 图片已保存到：/tmp/feishu-images/om_img1.png",
+    payload: { source: "feishu", chatType: "p2p", chatId: "oc_dm", senderId: "ou_boss", messageType: "image", imagePath: "/tmp/feishu-images/om_img1.png" },
+  })
+  assert.match(image, /Read 工具打开图片/)
+  assert.match(image, /\/tmp\/feishu-images\/om_img1\.png/)
+  assert.match(image, /foreman send --type feishu/)
   assert.equal(consoleMsg, "【Chat UI 用户消息】\n控制台问的")
   assert.equal(noticeOf({ text: "缺来源", payload: { source: "feishu" } }), "【Chat UI 用户消息】\n缺来源")
 })

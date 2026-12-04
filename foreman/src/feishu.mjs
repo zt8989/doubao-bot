@@ -7,10 +7,21 @@
 // 都是 app 作用域的，换 app 发会报 open_id cross app）。
 //
 // service 里 enabled 才动态 import 本文件，feishu.enabled=false 的机器零加载 SDK。
+import fs from "node:fs"
+import path from "node:path"
 import { AppType, Client, Domain, EventDispatcher, WSClient } from "@larksuiteoapi/node-sdk"
 import { Book } from "./book.mjs"
 import { enqueueOutbound } from "./outbound.mjs"
 import { nowIso } from "./util.mjs"
+
+// 下载图片的落盘扩展名按响应 content-type 映射；认不出的一律按 png 存。
+const IMAGE_EXT_BY_CONTENT_TYPE = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/bmp": "bmp",
+}
 
 // WS 重连会重投事件，按 message_id 做带 TTL 的 LRU 去重（同 openclaw 的 MessageDedup）。
 export class MessageDedup {
@@ -48,10 +59,13 @@ export function classifyInbound(feishuCfg, event, identity = {}) {
   const mentions = Array.isArray(message.mentions) ? message.mentions : []
   const deny = (reason) => ({ accept: false, reason, messageId })
 
-  // 只有文本能读出正文；图片/文件/富文本先拒收（提示原因，后续要再说）。
-  // content 位置两套形状：webhook 是 message.body.content；WS 长连接解包后直接是 message.content。
+  // 文本读正文；图片只取 image_key（字节在投递前由 Gateway 拉下来落盘，worker 连同路径交给 router）。
+  // 其余类型（文件/富文本/音视频）暂不收。content 位置两套形状：webhook 是 message.body.content；
+  // WS 长连接解包后直接是 message.content。
+  const messageType = String(message.message_type ?? "")
   let text = ""
-  if (String(message.message_type ?? "") === "text") {
+  let imageKey = ""
+  if (messageType === "text") {
     try {
       text = String(JSON.parse(message.content ?? message.body?.content ?? "{}").text ?? "")
     } catch {
@@ -62,10 +76,20 @@ export function classifyInbound(feishuCfg, event, identity = {}) {
       if (m?.key) text = text.split(String(m.key)).join(`@${String(m?.name ?? "").trim()}`)
     }
     text = text.trim()
+  } else if (messageType === "image") {
+    try {
+      imageKey = String(JSON.parse(message.content ?? message.body?.content ?? "{}").image_key ?? "").trim()
+    } catch {
+      imageKey = ""
+    }
   }
 
   if (!messageId) return deny("缺 message_id")
-  if (!text) return deny(`暂只收文本消息（收到 ${message.message_type || "未知类型"}）`)
+  if (messageType !== "text" && messageType !== "image") {
+    return deny(`暂只收文本或图片消息（收到 ${messageType || "未知类型"}）`)
+  }
+  if (messageType === "text" && !text) return deny("文本消息没有正文")
+  if (messageType === "image" && !imageKey) return deny("图片消息缺 image_key")
 
   // 机器人自己外发的消息会从 WS 原样回声进来（agent 直发配方后 p2p 回声全过白名单）：
   // 按 sender=botOpenId 拦掉，防止「自己回复自己」的循环。botOpenId 没拿到时退化为旧行为。
@@ -73,23 +97,26 @@ export function classifyInbound(feishuCfg, event, identity = {}) {
     return deny("机器人自己的消息（外发回声，拦截防循环）")
   }
 
+  const verdictExtra = () => (imageKey ? { imageKey, text: "[图片]" } : { text })
   if (chatType === "p2p") {
     // allowUsers 留空 = 放行所有私聊（单管理员自用默认）；配了就只放名单内。
     if (feishuCfg.allowUsers.length && !feishuCfg.allowUsers.includes(senderId)) {
       return deny("私聊发送者不在 feishu.allowUsers 白名单")
     }
-    return { accept: true, chatType, chatId, senderId, messageId, text }
+    return { accept: true, chatType, chatId, senderId, messageId, ...verdictExtra() }
   }
   if (chatType === "group") {
     // 群聊两级口径：groups.high 全收；其余群默认只有 @机器人才收。
-    if (feishuCfg.groups.high.includes(chatId)) return { accept: true, chatType, chatId, senderId, messageId, text }
+    if (feishuCfg.groups.high.includes(chatId)) {
+      return { accept: true, chatType, chatId, senderId, messageId, ...verdictExtra() }
+    }
     const atBot = mentions.some(
       (m) =>
         (identity.botOpenId && String(m?.id?.open_id ?? "") === identity.botOpenId) ||
         (identity.botName && String(m?.name ?? "").trim() === identity.botName)
     )
     if (!atBot) return deny("群聊未 @机器人（默认只有 @ 才收；要全收把群配进 feishu.groups.high）")
-    return { accept: true, chatType, chatId, senderId, messageId, text }
+    return { accept: true, chatType, chatId, senderId, messageId, ...verdictExtra() }
   }
   return deny(`未知会话类型：${chatType || "缺 chat_type"}`)
 }
@@ -231,6 +258,22 @@ export class FeishuGateway {
   }
 }
 
+  // 图片落盘：im v1 messageResource（机器人与消息同会话才可拉）。存 <stateFile 同目录>/feishu-images/，
+  // 文件名用 message_id（om_ 前缀 + hex，文件名安全），扩展名按响应 content-type 映射。
+  async saveImage({ messageId, imageKey }) {
+    const dir = path.join(path.dirname(path.resolve(this.cfg.stateFile)), "feishu-images")
+    fs.mkdirSync(dir, { recursive: true })
+    const resp = await this.client.im.v1.messageResource.get({
+      params: { type: "image" },
+      path: { message_id: messageId, file_key: imageKey },
+    })
+    const contentType = String(resp?.headers?.["content-type"] ?? resp?.headers?.["Content-Type"] ?? "").split(";")[0].trim().toLowerCase()
+    const ext = IMAGE_EXT_BY_CONTENT_TYPE[contentType] || "png"
+    const filePath = path.join(dir, `${messageId}.${ext}`)
+    await resp.writeFile(filePath)
+    return filePath
+  }
+
   async onMessage(data) {
     try {
       const verdict = classifyInbound(this.feishuCfg, data, {
@@ -252,6 +295,24 @@ export class FeishuGateway {
         return
       }
       this.status.accepted++
+      // 图片先落盘再入箱：worker 拿到的是带 imagePath 的文本事件，router agent 用 Read 看图。
+      // 下载失败不入箱（重试 3 次后放弃），让发送者重发——入一条「下载失败」只会引来无效回复。
+      let imagePath = ""
+      if (verdict.imageKey) {
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            imagePath = await this.saveImage(verdict)
+            break
+          } catch (e) {
+            if (attempt === 3) {
+              this.log(`飞书图片下载失败（已重试 3 次，不入箱）：${e?.message || e}（${verdict.messageId}）`)
+              return
+            }
+            await new Promise((r) => setTimeout(r, 2000))
+          }
+        }
+      }
+      const inboxText = imagePath ? `${verdict.text} 图片已保存到：${imagePath}` : verdict.text
       // 诊断留痕：最近一次回复目标 + 入站时间。回复发到哪由 router agent 看来源说明后
       // 自己调 foreman send 入 Outbox（deliver 包装带 chatId 与建议命令），这里不再记账本环。
       const clientId = `feishu-${verdict.messageId}`.slice(0, 128)
@@ -266,7 +327,7 @@ export class FeishuGateway {
       // client 格式与 chat.send 的 cleanClientId 兼容（字母数字._:-），复用同一套去重与 UI 口径。
       this.ctx.inbox.enqueue({
         kind: "chat.message",
-        text: verdict.text,
+        text: inboxText,
         payload: {
           source: "feishu",
           chatType: verdict.chatType,
@@ -274,11 +335,12 @@ export class FeishuGateway {
           senderId: verdict.senderId,
           clientId,
           sentAt: nowIso(),
+          ...(imagePath ? { messageType: "image", imagePath } : {}),
         },
         dedupeKey: `chat:message:${clientId}`,
         dedupeMode: "forever",
       })
-      this.log(`飞书消息已入箱：${verdict.chatType} ${verdict.messageId.slice(-8)}（${verdict.text.length} 字）`)
+      this.log(`飞书消息已入箱：${verdict.chatType} ${verdict.messageId.slice(-8)}（${inboxText.length} 字${imagePath ? "，含图片" : ""}）`)
     } catch (e) {
       this.log(`飞书消息处理失败：${e.message}`)
     }

@@ -41,7 +41,10 @@ export function noticeOf(event) {
   const p = event.payload ?? {}
   if (p.source !== "feishu" || !String(p.chatId ?? "").trim()) return text
   const where = p.chatType === "p2p" ? "飞书私聊" : "飞书群聊"
-  return `${text}\n\n（本条来自${where}，chatId=${p.chatId}。要回复就在飞书发：foreman send --type feishu --chat-id ${p.chatId} --markdown "<回复内容>"；无需回复或只在控制台说明即可的，就不要发。）`
+  const imageNote = p.imagePath
+    ? `；随信附图片文件 ${p.imagePath}，先用 Read 工具打开图片看内容再回答`
+    : ""
+  return `${text}\n\n（本条来自${where}，chatId=${p.chatId}${imageNote}。要回复就在飞书发：foreman send --type feishu --chat-id ${p.chatId} --markdown "<回复内容>"；无需回复或只在控制台说明即可的，就不要发。）`
 }
 
 /**
