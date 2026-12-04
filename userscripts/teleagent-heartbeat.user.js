@@ -1,13 +1,16 @@
 // ==UserScript==
 // @name         teleagent 定时发送检查消息
 // @namespace    local.teleagent.heartbeat
-// @version      1.1.0
-// @description  定时向 teleagent 发送一句话（默认5分钟，可自定义），默认内容为检查 win-ai-harness 健康接口
+// @version      1.3.0
+// @description  agent 停止后延迟一段时间（默认5分钟）自动向 teleagent 发送一句话；发送前问 foreman 下次跑 hotfix 还是 sit（模板 跑{target}），问不到就用兜底消息
 // @match        https://agent.teleai.com.cn/*
 // @run-at       document-idle
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        GM_xmlhttpRequest
+// @connect      127.0.0.1
+// @connect      localhost
 // ==/UserScript==
 
 (function () {
@@ -23,19 +26,94 @@
   const BUSY_SEL = AREA_SEL + ' button[aria-label="暂停"]';
 
   const cfg = {
-    intervalMin: GM_getValue('intervalMin', 5),
+    // agent 停止后等待的分钟数，到点才发送
+    delayMin: GM_getValue('delayMin', 5),
+    // foreman 地址：发送前拉 /api/teleagent/target 决定本次消息内容
+    foremanUrl: GM_getValue('foremanUrl', 'http://127.0.0.1:7317'),
+    // 目标消息模板：foreman 返回 hotfix/sit 时替换 {target}
+    messageTemplate: GM_getValue('messageTemplate', '跑{target}'),
+    // 兜底消息：foreman 不可达或没有目标记录时才发它
     message: GM_getValue('message', DEFAULT_MESSAGE),
     enabled: GM_getValue('enabled', true),
   };
 
-  let remainingSec = cfg.intervalMin * 60;
+  // 触发模型：mode=watch 时监视忙闲，观察到「运行中 → 停止」转变后进入 delay 倒计时；
+  // 倒计时期间 agent 又开始运行则取消，回到 watch 等下一次停止。
+  let mode = 'watch'; // 'watch' | 'delay'
+  let sawBusy = false; // watch 阶段是否观察到过 agent 运行中
+  let remainingSec = 0;
   let sending = false;
   let panelCollapsed = false;
 
   function saveCfg() {
-    GM_setValue('intervalMin', cfg.intervalMin);
+    GM_setValue('delayMin', cfg.delayMin);
+    GM_setValue('foremanUrl', cfg.foremanUrl);
+    GM_setValue('messageTemplate', cfg.messageTemplate);
     GM_setValue('message', cfg.message);
     GM_setValue('enabled', cfg.enabled);
+  }
+
+  function delaySeconds() {
+    return Math.max(30, Math.round(cfg.delayMin * 60));
+  }
+
+  // ---------- 问 foreman 要本次消息 ----------
+
+  // GET {foremanUrl}/api/teleagent/target：命中 hotfix/sit 就按模板生成消息，
+  // 超时/不可达/无记录一律回落兜底消息（返回 null 表示用兜底）。
+  function fetchTarget() {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (v) => {
+        if (!settled) {
+          settled = true;
+          resolve(v);
+        }
+      };
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET',
+          url: cfg.foremanUrl.replace(/\/+$/, '') + '/api/teleagent/target',
+          timeout: 3000,
+          onload: (resp) => {
+            try {
+              const data = JSON.parse(resp.responseText);
+              const target = String(data?.target ?? '').trim().toLowerCase();
+              if (data?.ok && (target === 'hotfix' || target === 'sit')) {
+                done(target);
+              } else {
+                log('foreman 无目标记录，用兜底消息');
+                done(null);
+              }
+            } catch (e) {
+              log('foreman 响应解析失败，用兜底消息');
+              done(null);
+            }
+          },
+          onerror: () => {
+            log('foreman 不可达，用兜底消息');
+            done(null);
+          },
+          ontimeout: () => {
+            log('foreman 超时，用兜底消息');
+            done(null);
+          },
+        });
+      } catch (e) {
+        done(null);
+      }
+      // GM_xmlhttpRequest 有 timeout 但再兜一道，避免悬挂
+      setTimeout(() => done(null), 5000);
+    });
+  }
+
+  async function resolveMessage() {
+    const target = await fetchTarget();
+    if (!target) return cfg.message;
+    const msg = String(cfg.messageTemplate || '').replace(/\{target\}/g, target).trim();
+    if (!msg) return '跑' + target;
+    log('foreman 目标：' + target);
+    return msg;
   }
 
   function sleep(ms) {
@@ -153,33 +231,40 @@
     if (sending) return;
     sending = true;
     let ok = false;
-    let waitFull = false;
+    let retrySoon = false; // 发送没成功时 30 秒后再试
     try {
       if (isAgentBusy()) {
-        log('agent 正在执行，等待空闲后发送');
+        log('agent 正在执行，等它停止后再发送');
+        mode = 'watch';
+        sawBusy = true; // 它正在跑，停止转变自然由监视器接手
         return;
       }
-      const input = findInput();
-      if (!input) {
+      const input0 = findInput();
+      if (!input0) {
         log('未找到聊天输入框，30秒后重试');
+        retrySoon = true;
         return;
       }
+      // 发送前问 foreman 本次跑 hotfix 还是 sit（问不到用兜底消息）；问完重找输入框防 SPA 重渲染
+      const msg = (await resolveMessage()).trim();
+      const input = findInput() || input0;
       const existing = getInputText(input).trim();
-      if (existing && existing !== cfg.message.trim()) {
+      if (existing && existing !== msg) {
         log('输入框中有内容，跳过本次发送');
-        waitFull = true;
+        retrySoon = true;
         return;
       }
 
       if (!existing) {
         if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
-          setNativeValue(input, cfg.message);
+          setNativeValue(input, msg);
         } else {
-          setInputText(input, cfg.message);
+          setInputText(input, msg);
         }
         await sleep(600);
         if (!getInputText(input).trim()) {
           log('消息写入失败，30秒后重试');
+          retrySoon = true;
           return;
         }
       }
@@ -192,6 +277,7 @@
       }
       if (!btn || btn.disabled) {
         log('发送按钮不可用，30秒后重试');
+        retrySoon = true;
         return;
       }
       btn.click();
@@ -200,25 +286,56 @@
       const cleared = !getInputText(findInput() || input).trim();
       if (cleared || isAgentBusy()) {
         ok = true;
-        log('已发送：' + cfg.message);
+        log('已发送：' + msg);
       } else {
         log('发送未生效，30秒后重试');
+        retrySoon = true;
       }
     } finally {
       sending = false;
-      remainingSec = ok || waitFull ? cfg.intervalMin * 60 : 30;
+      if (ok) {
+        // 发送成功：agent 应即将开跑，回到监视状态等下一次「停止」
+        mode = 'watch';
+        sawBusy = false;
+        remainingSec = 0;
+      } else if (retrySoon) {
+        mode = 'delay';
+        remainingSec = 30;
+      }
+      // 其余情况（发送时发现 agent 正在执行）已在上面把状态交给监视器
       updatePanel();
     }
   }
 
-  // ---------- 倒计时 ----------
+  // ---------- 忙闲监视与倒计时 ----------
 
   setInterval(() => {
-    if (!cfg.enabled || sending) return;
-    remainingSec -= 1;
-    if (remainingSec <= 0) {
-      remainingSec = 0;
-      sendMessage();
+    if (!cfg.enabled || sending) {
+      updatePanel();
+      return;
+    }
+    const busy = isAgentBusy();
+    if (mode === 'watch') {
+      if (busy) {
+        sawBusy = true;
+      } else if (sawBusy) {
+        // 运行中 → 停止：启动「停止后延迟」倒计时
+        mode = 'delay';
+        sawBusy = false;
+        remainingSec = delaySeconds();
+        log(`agent 已停止，${cfg.delayMin} 分钟后发送`);
+      }
+    } else if (mode === 'delay') {
+      if (busy) {
+        // 延迟期间 agent 又开始运行，取消本次倒计时
+        mode = 'watch';
+        sawBusy = true;
+        remainingSec = 0;
+        log('agent 又开始运行，取消本次倒计时');
+      } else {
+        remainingSec -= 1;
+        if (remainingSec <= 0) sendMessage();
+      }
     }
     updatePanel();
   }, 1000);
@@ -250,10 +367,21 @@
     </div>
     <div data-f="body">
       <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
-        <span>间隔(分)</span>
+        <span>停止后延迟(分)</span>
         <input data-f="interval" type="number" min="0.5" step="0.5"
           style="all:unset;width:56px;background:#33333f;border-radius:4px;padding:2px 6px;text-align:center">
       </div>
+      <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
+        <span>foreman</span>
+        <input data-f="foreman" type="text"
+          style="all:unset;flex:1;min-width:0;background:#33333f;border-radius:4px;padding:2px 6px;user-select:text">
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
+        <span>模板</span>
+        <input data-f="template" type="text"
+          style="all:unset;flex:1;min-width:0;background:#33333f;border-radius:4px;padding:2px 6px;user-select:text">
+      </div>
+      <div style="color:#9aa0b4;margin-bottom:2px">兜底消息（foreman 问不到时发）</div>
       <textarea data-f="message" rows="3"
         style="all:unset;box-sizing:border-box;width:100%;background:#33333f;border-radius:4px;padding:4px 6px;user-select:text;resize:vertical"></textarea>
       <div style="display:flex;gap:6px;margin-top:8px">
@@ -268,6 +396,8 @@
 
   const $ = (name) => panel.querySelector(`[data-f="${name}"]`);
   const elInterval = $('interval');
+  const elForeman = $('foreman');
+  const elTemplate = $('template');
   const elMessage = $('message');
   const elStatus = $('status');
   const elLog = $('log');
@@ -291,11 +421,19 @@
   }
 
   function updatePanel() {
-    elStatus.textContent = cfg.enabled ? `下次 ${fmt(remainingSec)}` : '已暂停';
+    if (!cfg.enabled) {
+      elStatus.textContent = '已暂停';
+    } else if (mode === 'delay') {
+      elStatus.textContent = `停止后 ${fmt(remainingSec)}`;
+    } else {
+      elStatus.textContent = sawBusy ? '运行中·等停止' : '等 agent 运行';
+    }
     elPause.textContent = cfg.enabled ? '暂停' : '继续';
   }
 
-  elInterval.value = cfg.intervalMin;
+  elInterval.value = cfg.delayMin;
+  elForeman.value = cfg.foremanUrl;
+  elTemplate.value = cfg.messageTemplate;
   elMessage.value = cfg.message;
   updatePanel();
 
@@ -308,35 +446,42 @@
   $('save').addEventListener('click', () => {
     const v = parseFloat(elInterval.value);
     if (v >= 0.5 && v <= 1440) {
-      cfg.intervalMin = v;
+      cfg.delayMin = v;
     } else {
-      elInterval.value = cfg.intervalMin;
+      elInterval.value = cfg.delayMin;
     }
+    const url = elForeman.value.trim().replace(/\/+$/, '');
+    cfg.foremanUrl = /^https?:\/\//.test(url) ? url : cfg.foremanUrl;
+    if (!/^https?:\/\//.test(url)) elForeman.value = cfg.foremanUrl;
+    cfg.messageTemplate = elTemplate.value.trim() || '跑{target}';
+    elTemplate.value = cfg.messageTemplate;
     cfg.message = elMessage.value.trim() || DEFAULT_MESSAGE;
     elMessage.value = cfg.message;
     saveCfg();
-    remainingSec = cfg.intervalMin * 60;
+    if (mode === 'delay') remainingSec = delaySeconds();
     updatePanel();
     log('已保存');
   });
 
   $('send').addEventListener('click', () => sendMessage());
 
-  elPause.addEventListener('click', () => {
+  function togglePause() {
     cfg.enabled = !cfg.enabled;
-    if (cfg.enabled) remainingSec = cfg.intervalMin * 60;
+    if (cfg.enabled) {
+      // 恢复后重新监视：等下一次「运行中 → 停止」再倒计时
+      mode = 'watch';
+      sawBusy = false;
+    }
+    remainingSec = 0;
     saveCfg();
     updatePanel();
-  });
+  }
+
+  elPause.addEventListener('click', togglePause);
 
   // ---------- 油猴菜单 ----------
 
   GM_registerMenuCommand('立即发送一次', () => sendMessage());
-  GM_registerMenuCommand('暂停 / 继续', () => {
-    cfg.enabled = !cfg.enabled;
-    if (cfg.enabled) remainingSec = cfg.intervalMin * 60;
-    saveCfg();
-    updatePanel();
-  });
+  GM_registerMenuCommand('暂停 / 继续', () => togglePause());
   GM_registerMenuCommand('显示 / 收起面板', () => $('toggle').click());
 })();
