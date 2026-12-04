@@ -13,6 +13,7 @@ const SCRIPT_DEFAULTS = {
   mail: { path: path.join(PACKAGE_ROOT, "src", "mailflow.mjs"), exportName: "mailPollOnce", args: {} },
   router: { path: path.join(PACKAGE_ROOT, "src", "service.mjs"), exportName: "pollOnce", args: {} },
   apiWatch: { path: path.join(PACKAGE_ROOT, "src", "apiwatch.mjs"), exportName: "apiWatchOnce", args: {} },
+  mergeWatch: { path: path.join(PACKAGE_ROOT, "src", "mergewatch.mjs"), exportName: "mergeWatchOnce", args: {} },
 }
 
 const object = (value) => value && typeof value === "object" && !Array.isArray(value)
@@ -71,6 +72,6 @@ export async function runConfiguredScript(ctx, id, { manual = false } = {}) {
   if (typeof run !== "function") {
     throw new Error(`定时脚本 ${definition.path} 没有导出函数 ${definition.exportName}`)
   }
-  const args = ["prWatch", "pickup", "apiWatch"].includes(id) ? { ...definition.args, force: manual } : { ...definition.args }
+  const args = ["prWatch", "pickup", "apiWatch", "mergeWatch"].includes(id) ? { ...definition.args, force: manual } : { ...definition.args }
   return run(ctx, args)
 }

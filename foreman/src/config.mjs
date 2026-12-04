@@ -432,7 +432,7 @@ export function loadConfig(explicit, env = process.env) {
   const baseDir = configDir || (fs.existsSync(file) ? path.dirname(file) : process.cwd())
 
   // 自定义 Agent 定时任务：id 唯一且不与内置重名；cron 必须合法；提示词不能为空。
-  const builtinScheduleIds = ["pickup", "prWatch", "mail", "router", "inspector", "workHours", "apiWatch"]
+  const builtinScheduleIds = ["pickup", "prWatch", "mail", "router", "inspector", "workHours", "apiWatch", "mergeWatch"]
   const rawAgentSchedules = Array.isArray(cfg.agentSchedules) ? cfg.agentSchedules : []
   if (rawAgentSchedules.length > 10) throw new Error("配置项 agentSchedules 最多 10 条")
   const seenScheduleIds = new Set()

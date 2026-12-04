@@ -895,6 +895,8 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
     mailKick: null,
     // 存量接口变更巡检运行时
     apiWatch: { lastPollAt: null, pollCount: 0, candidates: 0, lastResult: "", polling: false, nextAt: "" },
+    // 合并目标巡检运行时（teleagent 心跳跑 hotfix 还是 sit）
+    mergeWatch: { lastPollAt: null, pollCount: 0, lastResult: "", polling: false, nextAt: "" },
     // 合并通道运行时（与派单通道分开：各排各的队，各用各的并发）
     merge: { lastSweepAt: null, sweeps: 0, lastResult: null, interval: null, kick: null },
   }
@@ -1097,7 +1099,7 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
   // 页面上的「立即执行」：不看开关和 cron 现在是什么状态，立刻跑一轮这类任务。
   // 只 bypass「没开 / 不在工作时间」；容量、busy、锁、节点暂停这些保护仍然生效。
   ctx.runSchedule = async (id) => {
-    if (["pickup", "prWatch", "mail", "router", "inspector", "apiWatch"].includes(id)) return scheduler.runNow(id === "inspector" ? "router" : id)
+    if (["pickup", "prWatch", "mail", "router", "inspector", "apiWatch", "mergeWatch"].includes(id)) return scheduler.runNow(id === "inspector" ? "router" : id)
     if (customAgentSchedules(cfg).some((item) => item.id === id)) return scheduler.runNow(id)
     throw Object.assign(new Error(`${id} 没有可以立即执行的动作`), { code: "schedule_not_runnable" })
   }
@@ -1227,7 +1229,7 @@ ${String(item.prompt ?? "").trim()}
     }
   }
   const syncScheduleState = (items) => {
-    const ids = { pickup: "pickup", prWatch: "pr", mail: "mail", router: "router", apiWatch: "apiWatch" }
+    const ids = { pickup: "pickup", prWatch: "pr", mail: "mail", router: "router", apiWatch: "apiWatch", mergeWatch: "mergeWatch" }
     for (const [id, key] of Object.entries(ids)) {
       state[key].nextAt = items.find((item) => item.id === id)?.nextAt || ""
     }
@@ -1242,6 +1244,8 @@ ${String(item.prompt ?? "").trim()}
     router: { type: "script", run: () => runConfiguredScript(ctx, "router") },
     // 存量接口变更巡检：cron 已限定工作时段，不走工作时间窗 allow 门。
     apiWatch: { type: "script", run: (_, { manual }) => runConfiguredScript(ctx, "apiWatch", { manual }) },
+    // 合并目标巡检：夜间 hotfix 合并也要吃到，allow 门不拦（不在排除名单即全天候）。
+    mergeWatch: { type: "script", run: (_, { manual }) => runConfiguredScript(ctx, "mergeWatch", { manual }) },
     ...Object.fromEntries(
       customAgentSchedules(cfg).map((item) => [item.id, { type: "agent", run: () => runAgentSchedule(item) }])
     ),

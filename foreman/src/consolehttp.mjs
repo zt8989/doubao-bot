@@ -7,6 +7,7 @@
 //   GET  /api/polls        最近几轮扫描记录
 //   GET  /api/history?days=7&day=YYYY-MM-DD&repo=R&key=<owner>/<repo>#<N>  历史事件（按天分组）
 //   POST /api/sync         立刻扫一轮 PR（Gitea REST）+ 落库，返回最新快照
+//   GET/POST /api/teleagent/target  teleagent 心跳目标（hotfix|sit）；GET 读合并目标巡检结果，POST 手动覆盖（调试用）
 import crypto from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
@@ -657,6 +658,32 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
         if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" })
         const r = await ctx.prPoll()
         return sendJson(res, r?.ok === false ? 500 : 200, { ok: r?.ok !== false, sync: r, snapshot: await snapshotNow() })
+      }
+
+      if (pathname === "/api/teleagent/target") {
+        // teleagent 心跳目标：合并目标巡检（mergewatch）按最近一次合并的 base 分支写入，
+        // 油猴脚本倒计时到点时来拉（loopback 免 token，GM_xmlhttpRequest 无 CORS 约束）。
+        // POST = 手动覆盖（调试用），下次合并扫描会照常覆写。
+        if (!ctx.inbox || typeof ctx.inbox.scheduleSetting !== "function") {
+          return sendJson(res, 501, { ok: false, error: "inbox_not_supported" })
+        }
+        if (req.method === "GET") {
+          const row = ctx.inbox.scheduleSetting("teleagentTarget") ?? null
+          return sendJson(res, 200, { ok: true, target: row?.target ?? null, ...(row ?? {}) })
+        }
+        if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" })
+        let body
+        try {
+          body = await readBody(req)
+        } catch (e) {
+          return sendJson(res, 400, { ok: false, error: e.code || "bad_request", message: e.message })
+        }
+        const target = String(body?.target ?? "").trim().toLowerCase()
+        if (target !== "hotfix" && target !== "sit") {
+          return sendJson(res, 400, { ok: false, error: "bad_target", message: "target 只能是 hotfix 或 sit" })
+        }
+        ctx.inbox.saveScheduleSetting("teleagentTarget", { target, manual: true, at: new Date().toISOString() })
+        return sendJson(res, 200, { ok: true, target })
       }
 
       // 控制台前端：Vite 产物（console/dist，`npm run build:console`）。

@@ -7,14 +7,14 @@ import { agentScheduleCwd } from "../config.mjs"
 
 const pad = (n) => String(n).padStart(2, "0")
 
-export const SCHEDULE_IDS = ["pickup", "prWatch", "mail", "router", "workHours", "apiWatch"]
+export const SCHEDULE_IDS = ["pickup", "prWatch", "mail", "router", "workHours", "apiWatch", "mergeWatch"]
 
 /** 配置里登记的自定义 Agent 定时任务（每条到点新开一条豆包会话）。 */
 export function customAgentSchedules(cfg) {
   return Array.isArray(cfg?.agentSchedules) ? cfg.agentSchedules : []
 }
 
-const BUILTIN_SCHEDULE_IDS = ["pickup", "prWatch", "mail", "router", "apiWatch"]
+const BUILTIN_SCHEDULE_IDS = ["pickup", "prWatch", "mail", "router", "apiWatch", "mergeWatch"]
 
 /** 创建自定义 Agent 任务时占用的保留 id：内置任务 + 没有独立 cron 的两项。 */
 const RESERVED_SCHEDULE_IDS = [...BUILTIN_SCHEDULE_IDS, "inspector", "workHours"]
@@ -120,6 +120,8 @@ export function scheduleDefinitions(cfg) {
     script("mail", cfg.mail?.enabled === true),
     script("router", (cfg.router ?? cfg.inspector)?.enabled === true),
     script("apiWatch", cfg.apiWatch?.enabled === true),
+    // 合并目标巡检默认启用（cfg.mergeWatch.enabled !== false）：决定 teleagent 心跳下次跑 hotfix 还是 sit。
+    script("mergeWatch", cfg.mergeWatch?.enabled !== false),
     ...customAgentSchedules(cfg).map((item) => ({
       id: item.id,
       kind: "agent",
@@ -303,6 +305,23 @@ export function listSchedules(cfg, state = {}) {
       running: state.apiWatch?.polling === true,
     },
     {
+      id: "mergeWatch",
+      label: "合并目标巡检",
+      enabled: cfg?.mergeWatch?.enabled !== false,
+      cron: cronOf(cfg, "mergeWatch"),
+      executor: "script",
+      script: scriptExecutor(cfg, "mergeWatch"),
+      nextAt: state.mergeWatch?.nextAt || "",
+      intervalSeconds: 0,
+      detail: "定时扫各仓已合并 PR，最近一次合并的 base 是 hotfix 分支则心跳目标记 hotfix，否则记 sit；供 teleagent 心跳脚本经 /api/teleagent/target 拉取 · 不受工作时间窗限制",
+      lastAt: state.mergeWatch?.lastPollAt || "",
+      count: Number(state.mergeWatch?.pollCount ?? 0),
+      lastResult: state.mergeWatch?.lastResult || "",
+      runnable: true,
+      runLabel: "立即扫描",
+      running: state.mergeWatch?.polling === true,
+    },
+    {
       id: "workHours",
       label: "工作时间窗",
       // 这里 enabled 表示「现在允许运行」：闭嘴期间就是 false。
@@ -359,7 +378,7 @@ export function applySchedules(cfg, patch = {}, at = new Date()) {
     const raw = patch[id]
     const obj = raw && typeof raw === "object" ? raw : { enabled: raw === true || raw === "true" }
     const custom = customAgentSchedules(cfg).find((item) => item.id === id)
-    if ("cron" in obj && !["pickup", "prWatch", "mail", "router", "apiWatch"].includes(id) && !custom) throw new Error(`${id} 不是独立定时任务，没有 cron 可改`)
+    if ("cron" in obj && !["pickup", "prWatch", "mail", "router", "apiWatch", "mergeWatch"].includes(id) && !custom) throw new Error(`${id} 不是独立定时任务，没有 cron 可改`)
     const next = {}
     if ("enabled" in obj) next.enabled = obj.enabled === true || obj.enabled === "true"
     if ("cron" in obj) {
@@ -409,6 +428,11 @@ export function applySchedules(cfg, patch = {}, at = new Date()) {
       if ("enabled" in next) cfg.apiWatch.enabled = next.enabled
       if ("cron" in next) cfg.apiWatch.cron = next.cron
       if ("script" in next) cfg.apiWatch.script = next.script
+    } else if (id === "mergeWatch") {
+      cfg.mergeWatch = { ...(cfg.mergeWatch ?? {}) }
+      if ("enabled" in next) cfg.mergeWatch.enabled = next.enabled
+      if ("cron" in next) cfg.mergeWatch.cron = next.cron
+      if ("script" in next) cfg.mergeWatch.script = next.script
     } else if (id === "workHours") {
       if ("days" in obj || "start" in obj || "end" in obj) cfg.workHours = { ...(cfg.workHours ?? {}), ...normalizeWorkHours(obj, cfg) }
       if ("enabled" in next) cfg.workHours = { ...(cfg.workHours ?? {}), offUntil: next.enabled ? "" : localIso(nextWorkdayStart(cfg, at)) }

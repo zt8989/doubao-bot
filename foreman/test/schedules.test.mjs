@@ -36,7 +36,7 @@ function sqliteSchedules() {
 test("listSchedules：我的工单扫描与执行会话轮询都是持久脚本任务", () => {
   const cfg = baseCfg()
   const rows = listSchedules(cfg)
-  assert.deepEqual(rows.map((r) => r.id), ["pickup", "prWatch", "mail", "router", "apiWatch", "workHours"])
+  assert.deepEqual(rows.map((r) => r.id), ["pickup", "prWatch", "mail", "router", "apiWatch", "mergeWatch", "workHours"])
   const pickup = rows.find((r) => r.id === "pickup")
   assert.equal(pickup.enabled, true)
   assert.equal(pickup.cron, "*/30 * * * *")
@@ -66,7 +66,7 @@ test("listSchedules：我的工单扫描与执行会话轮询都是持久脚本�
   assert.match(mailRow.detail, /[FM-…]/)
   assert.deepEqual(mailRow.script, { path: MAILFLOW, exportName: "mailPollOnce", args: {} })
   assert.equal(rows.some((r) => ["merge", "planner"].includes(r.id)), false)
-  assert.deepEqual(rows.filter((r) => r.runnable).map((r) => r.id), ["pickup", "prWatch", "mail", "router", "apiWatch"])
+  assert.deepEqual(rows.filter((r) => r.runnable).map((r) => r.id), ["pickup", "prWatch", "mail", "router", "apiWatch", "mergeWatch"])
   assert.equal(rows.find((r) => r.id === "workHours").runnable, false)
   assert.equal(mailRow.runLabel, "立即收信")
   // 存量接口变更巡检：默认关、默认工作时段 cron、可开关与改 cron、chatIds 不进 DB（只在 config.json）。

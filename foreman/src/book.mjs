@@ -72,6 +72,10 @@ export class Book {
       mergeError: pr.mergeError ?? prev.mergeError ?? "",
       // 存量接口变更巡检：这单 PR 已经拉过 diff、粗筛过（不管有没有成为候选），下轮不再扫。
       apiCheckedAt: pr.apiCheckedAt ?? prev.apiCheckedAt ?? "",
+      // 合并目标巡检：这单 PR 已经按 base 分支归过心跳 target，下轮不再扫。
+      mergeCheckedAt: pr.mergeCheckedAt ?? prev.mergeCheckedAt ?? "",
+      mergeBase: pr.mergeBase ?? prev.mergeBase ?? "",
+      mergeTarget: pr.mergeTarget ?? prev.mergeTarget ?? "",
     }
     this.save()
     return this.prSeen[key]
