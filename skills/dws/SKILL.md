@@ -5,13 +5,13 @@ description: 驱动 dws（豆包会话 CLI，项目 doubao-bot）：给豆包桌
 
 # dws：把豆包会话当成可脚本化执行器
 
-`dws` 不碰豆包云端 API：它从独立 profile 拉起豆包桌面端、开 CDP 调端口，像人一样新建「工作任务」、填输入、读回复。代码在 `/Users/zhouteng/Documents/workspace/doubao-bot/dws`（`doubao-bot` 仓库里的 dws 子包），已 `npm link` 成全局命令。
+`dws` 不碰豆包云端 API：它从独立 profile 拉起豆包桌面端、开 CDP 调端口，像人一样新建「工作任务」、填输入、读回复。代码在 `doubao-bot` 仓库的 dws 子包，已 `npm link` 成全局命令。
 
 **边界**：dws 只负责驱动豆包（开会话 / 发指令 / 读状态 / 存档）。工单、标签、worktree、验收、push、PR、合并、关单都已从它身上删掉了，要那些流程得在外面自己组合 dws 与别的工具。**dws 命令不需要经 foreman**——只有「建 PR」「合并 PR」这两步必须走 foreman，开会话、续说、读状态、通知都可以直接调。
 
 ## 动手前先确认这四条
 
-1. `command -v dws`。没有链接时用 `node /Users/zhouteng/Documents/workspace/doubao-bot/dws/bin/dws.mjs <子命令>`，行为一致。
+1. `command -v dws`。没有链接时用 `node <仓库>/dws/bin/dws.mjs <子命令>`，行为一致。
 2. **豆包是单实例**：先跑 `dws start` 独占启动（已由 dws 起好且调试端口在答就直接复用）。
    豆包在跑但没开 CDP 调试端口时，`dws start` 会拒绝并提示 `dws start --force`；`--force` 才会
    先杀掉豆包进程（用户自己开的窗口会一起没）再独占启动。不要换 profile、不要反复重试。
@@ -74,7 +74,7 @@ dws send review "接着改，先跑一下单测"
 
 ## 状态文件在哪
 
-- 项目：`/Users/zhouteng/Documents/workspace/doubao-bot/dws`（`bin/dws.mjs`、`src/{cdp,doubao,sessions,config,util}.mjs`、`test/`）
+- 项目：`doubao-bot` 仓库的 `dws/`（`bin/dws.mjs`、`src/{cdp,doubao,sessions,config,util}.mjs`、`test/`）
 - 配置：`./config.json` → `~/.dws/config.json`
 - 状态：`<stateFile>`（默认 `~/.dws/state.json`，键为 `version` / `sessions` / `active`）
 - 归档 `~/.dws/archives/`
