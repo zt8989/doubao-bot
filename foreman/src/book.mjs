@@ -324,6 +324,8 @@ export class Book {
       repo: entry.repo ?? "",
       number: entry.number ?? null,
       notifyTo: entry.notifyTo ?? "",
+      // 岗位角色（coder/reviewer）：收工前置校验按它豁免 reviewer（不开 PR）。
+      role: String(entry.role ?? list[i]?.role ?? "").trim(),
       // 补派会话是谁登记监听的，谁就是父会话；sessions 查询靠它过滤当前会话。
       parent: String(entry.parent ?? list[i]?.parent ?? ""),
       addedAt: nowIso(),

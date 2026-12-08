@@ -636,6 +636,7 @@ export async function openWorkSession(ctx, req = {}) {
   if (!convId) throw new Error("工作会话已开但没有 convId")
 
   // 自动挂 watch：收工即 task.update（含最终回复原文）投给 router（taskOwner 回落 router），不轮询等待。
+  // role 记进监听：收工前置校验按它豁免 reviewer（不开 PR）。
   const book = new Book(ctx.cfg.stateFile)
   const saved = book.setWatch({
     target: convId,
@@ -645,6 +646,7 @@ export async function openWorkSession(ctx, req = {}) {
     number: issueKey ? Number(issueKey.split("#")[1]) : null,
     notifyTo: "",
     parent: "",
+    role,
   })
   if (ctx.state?.watchers) ctx.state.watchers.set(convId, { ...saved, source: "work" })
   ctx.log?.(`工作会话已开（${verb}）：${name} → ${convId}（已挂 watch，收工自动通知 router）`)

@@ -20,7 +20,7 @@ import {
   openWorkSession,
   TERMINAL_ISSUE_STATES,
 } from "./sessionflow.mjs"
-import { enqueueTaskUpdate, deliverTaskUpdate } from "./taskevents.mjs"
+import { enqueueTaskUpdate, deliverTaskUpdate, finishDeliveryGuard } from "./taskevents.mjs"
 import { findWorkspace, mergeWorkspace, repoWorktreeRoot, upsertPr } from "./workspaces.mjs"
 import { WorkflowEngine } from "./workflow/engine.mjs"
 import { NODE_TEARDOWN, runNodeCleanup, resolveIssueKey, issueKeyForPr } from "./workflow/cleaners.mjs"
@@ -1841,11 +1841,20 @@ export async function pollOnce(ctx) {
         continue
       }
 
+      // 收工前置校验（工单 #10）：工单绑定的编码会话投「收工」前，该单必须已有 PR
+      // （账本 prs[] 或老字段 pr，pr-open 或已合并都算）。缺失降级为 unfinished 并附缺失项，
+      // 不静默收工；reviewer 会话（watch.role=reviewer）不开 PR，自然豁免。
+      const guarded = finishDeliveryGuard({ watcher: w, issue: iss, phase: decision.phase })
+      if (guarded.phase !== decision.phase) {
+        out.unfinished = (out.unfinished ?? 0) + 1
+        log(`收工校验 ${w.target}：${issKey} 缺 PR，降级为「未完成」投递（不静默收工）`)
+      }
       const published = enqueueTaskUpdate({ ...ctx, book: book2 }, {
         watcher: w,
-        phase: decision.phase,
+        phase: guarded.phase,
         fingerprint: decision.fingerprint,
         finalText,
+        missing: guarded.missing,
       })
       if (!published.ok) {
         log(`任务事件未入箱 ${w.target}：${published.reason}；不落 idle，下一轮重试`)

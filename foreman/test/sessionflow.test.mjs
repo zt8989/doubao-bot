@@ -273,7 +273,7 @@ test("pollOnce：工作会话最终回复经 Inbox/Worker queue 给所属编排"
     const book = new Book(cfg.stateFile)
     book.setOrchestrator({ convId: "conv-orch", name: "foreman-编排" })
     book.record("foreman-编排", { convId: "conv-orch", kind: "orchestrator", notify: false })
-    book.setIssue("demo/demo#1", { state: "working", agent: "foreman-demo-1", agentConvId: "conv-a", orchestrator: "conv-orch" })
+    book.setIssue("demo/demo#1", { state: "working", agent: "foreman-demo-1", agentConvId: "conv-a", orchestrator: "conv-orch", prs: [{ repo: "demo/demo", pr: 12, prUrl: "" }] })
     book.setWatch({ target: "conv-a", name: "foreman-demo-1", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "" })
 
     const queued = []
@@ -654,6 +654,7 @@ test("pollOnce：任务事件 queue 到工单绑定的发起方，而不是全�
       agent: "foreman-demo-1",
       agentConvId: "conv-a",
       orchestrator: "conv-user",
+      prs: [{ repo: "demo/demo", pr: 12, prUrl: "" }],
     })
     book.setWatch({ target: "conv-a", name: "foreman-demo-1", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "" })
 
