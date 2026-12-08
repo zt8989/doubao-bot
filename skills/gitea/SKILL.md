@@ -57,7 +57,7 @@ label-list --repo R              # 仓库级 + 组织级标签；查名→id
 milestone "" --repo R
 explore issues|pulls|milestones|repos
 
-# 写（用户明确要求才执行）
+# 写（授权边界见下文「写操作授权边界」节）
 issue --repo R --title "标题" --body "md" --label needs-triage
 issue-comment <n> "md" --repo R
 issue-edit <n> --repo R --title/--body/--append/--label-add/--label-remove/--set-labels
@@ -95,6 +95,14 @@ foreman pr merge <N> --repo R                                              # 合
 - 合并走 `foreman pr merge` 才有幂等（`mergeAsk`）与合完推进状态。
 
 其余写——建单 `issue`、评论 `issue-comment`、改 `issue-edit`、`close`/`reopen`、`assign`/`due`/`milestone-set`——直接调就行，不用绕 foreman；代价只是这些动作不进 `~/.foreman/console.db`，工作流照走（下一轮 `search --label` 会读到最新值）。
+
+## 写操作授权边界（路由智能体必读）
+
+gitea 写操作「用户明确要求才执行」的口径，按调用者身份分两档：
+
+- **路由/编排智能体（foreman 授予接单与决策编排权的 agent）**：在**接单/决策单流程内**的写操作——建单（拆单/补单）、改标签（triage 分流）、评论（进度/结论留痕）、指派、关单——视为**已获授权，直接执行**，无需逐次向用户确认；这就是编排权的一部分。流程内拿不准的只有两类：合并保护分支的 PR（必须人工批准 + CI 通过）、以及流程外的新动作。
+- **流程外**：与当前接单/决策流程无关的写操作（随手改无关工单、批量改历史单、发非流程内的公告性内容），仍需用户明确要求才执行。
+- **人类会话直接调用**：维持原口径——用户明确要求才执行写操作。
 
 ## 执行注意
 

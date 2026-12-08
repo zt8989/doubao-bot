@@ -49,3 +49,33 @@ foreman clean <owner/name>#<N>   # 关单+清尾：要求该单 PR 已全合并�
 - 缺信息或验收未过就保留工作区，别硬清；clean 遇未提交改动会保留 worktree，commit 后重跑。
 
 辅助：`foreman issue comment|close|settle`（评论/关单/只修本地 done，settle 必带 `--note`）、`foreman retry <仓库> <N>`（放回队列，纯本地）、`foreman status` / `inbox list` / `tasks --json` / `doctor`（只读）。
+
+## 路由派工标准序列（编排智能体照抄，别凭记忆拼）
+
+路由/编排智能体给一张单派编码工作的标准序列，每一步的入参都来自上一步的返回值：
+
+```bash
+# 1. 开工作区（幂等，已有直接复用）——记下返回的 worktree 与 branch
+foreman ws add --repo <工程|owner/name> --issue <owner/name>#<N>
+# → 返回 { worktree: "<绝对路径>", branch: "fix/issue-N..." }；工单跨工程就逐工程各来一次
+
+# 2. 开独立编码工作会话——--repo 必须用第 1 步返回的 worktree 绝对路径（服务会校验：
+#    目录须是存在的 git worktree、分支须与工单对应，传错直接拒开），任务包写文件传 --task-file
+foreman session open --role coder --issue <owner/name>#<N> \
+  --repo <第 1 步返回的 worktree> --task-file <任务包绝对路径>
+# → 返回 convId；会话收工自动经 task.update 通知路由（该单缺 PR 会标「未完成+缺失项」）
+
+# 3. 审查意见/补充要求续说同一条会话（输入排队立即返回，不新开会话）
+foreman steer <convId> --text "<逐项审查意见>"
+
+# 4. 会话交付后建 PR（每个动过的工程各一次；跨工程带 --issue-repo 关联原工单）
+foreman pr open --repo R --head <第 1 步返回的 branch> --title <标题> --body <改动+测试> --issue <N>
+
+# 5. 对抗审查：PR 开出即排（coder 首条回报就带 PR 编号）；PR 已被合并也照常事后审查
+
+# 6. 验收合并后清尾（幂等；PR 未全合并会被拒绝）
+foreman clean <owner/name>#<N>
+```
+
+顺序要点：`ws add` 必须先于 `session open`（后者要用它返回的 worktree/branch，且 #11 起会校验）；
+`steer` 只投已存在的会话；`clean` 只在 PR 全合并后跑。
