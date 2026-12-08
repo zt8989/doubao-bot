@@ -15,9 +15,9 @@
 //
 // 每个清理器都幂等：没有产物、产物已不在、远端已删，都算完成，只回一条 notes 说明。
 import fs from "node:fs"
-import path from "node:path"
 import { git } from "../gitx.mjs"
 import { expandHome } from "../util.mjs"
+import { repoWorktreeRoot } from "../workspaces.mjs"
 
 // 合上之后要摘掉的标签：留着会把已完成的单继续喂给接单查询（虽然 closed 不会被捞）。
 export const READY_LABEL = "ready-for-agent"
@@ -154,7 +154,8 @@ export const NODE_TEARDOWN = {
     try {
       book.dropMerge(key)
     } catch {}
-    const repoDir = (cfg.repos ?? []).find((r) => r.repo === repo)?.dir ?? ""
+    const repoCfg = (cfg.repos ?? []).find((r) => r.repo === repo)
+    const repoDir = repoCfg?.dir ?? ""
     if (!repoDir) return { notes }
     const expanded = expandHome(repoDir)
     if (!fs.existsSync(expanded)) return { notes }
@@ -163,14 +164,13 @@ export const NODE_TEARDOWN = {
     } catch (e) {
       notes.push(at("cleanup", `git worktree prune 失败：${String(e?.message ?? e).slice(0, 120)}`))
     }
-    // 上一轮删掉 worktree 后可能留下空的 <worktrees>/<repo> 目录，删掉才算清干净。
-    // 只认配置里写明的 worktreeDir，避免测试/脚本误删用户目录。
+    // 上一轮删掉 worktree 后可能留下空的工作区根目录，删掉才算清干净。
+    // 根按 repoWorktreeRoot 的口径解析（绝对=全局/<工程名>；相对=仓库目录内），
+    // 且只认配置里写明的 worktreeDir，避免测试/脚本误删用户目录。
     if (!cfg.worktreeDir) return { notes }
-    const wtRoot = expandHome(cfg.worktreeDir)
-    const slug = String(repo).split("/").pop() ?? ""
-    const dir = path.join(wtRoot, slug)
+    const dir = repoWorktreeRoot(cfg.worktreeDir, repoCfg ?? {})
     try {
-      if (slug && fs.existsSync(dir) && fs.readdirSync(dir).length === 0) {
+      if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) {
         fs.rmdirSync(dir)
         notes.push(at("cleanup", `删掉空目录 ${dir}`))
       }

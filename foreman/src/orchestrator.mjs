@@ -18,7 +18,7 @@ import {
 } from "./gitx.mjs"
 import { decisionKickoff, doneComment, holdComment, issueBranch, kickoff, originalAgentDocs, prBody, resume, withAgentDocs } from "./prompts.mjs"
 import { repoWorkDir } from "./config.mjs"
-import { findWorkspace, reposForIssue, workspacePath } from "./workspaces.mjs"
+import { findWorkspace, repoWorktreeRoot, reposForIssue, workspacePath } from "./workspaces.mjs"
 import { Book } from "./book.mjs"
 import { startOperation, finishOperation } from "./operations.mjs"
 import { bindWorker, ensureIssueOrchestrator, handToOrchestrator, sessionFlowEnabled, workerOf } from "./sessionflow.mjs"
@@ -256,7 +256,7 @@ export async function handleIssue(ctx, repoCfg, summary) {
     try {
       const wt = await createWorktree({
         repoDir: r.dir,
-        worktreeDir: path.join(cfg.worktreeDir, r.name),
+        worktreeDir: repoWorktreeRoot(cfg.worktreeDir, r),
         branch: b,
         base: r.base,
         herdrBin: cfg.herdr?.bin ?? "herdr",

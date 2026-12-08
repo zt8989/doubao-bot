@@ -627,6 +627,10 @@ foreman doctor --start            # 额外读一次豆包窗口状态（会连�
 要点：
 
 - **基线写在 `products[].repos[].base`**（没配 products 时是顶层 `repos[].base`；本工程当前 `sit-20261126`），代码不写死；分支、worktree、验收的 `origin/<base>..HEAD` 都按它算。
+- **`worktreeDir` 两种口径**：绝对路径（含 `~`，默认 `~/.foreman/worktrees`）= 全局目录，工作区在 `<worktreeDir>/<工程名>/<分支>`；
+  **相对路径（如 `".worktrees"`）= 跟仓库走**，工作区建在每个仓库自己的目录里 `<repos[].dir>/<worktreeDir>/<分支>`（不再有工程名一层）。
+  落在仓库目录里的 worktree，foreman 会自动把它的顶层目录写进该仓 `.git/info/exclude`（不动 `.gitignore`），
+  主 checkout 的 `git add -A` / `status` 不会把 worktree 内容卷成改动；空目录清扫（`clean` 的 cleanup 节点）按同一套口径解析。
 - **`pickup.labelIds` 必须用数字 id，别用名字**。REST 的 `labels` 参数只认名字，foreman 会把 id 翻成名字再按 id 精确过滤，
   id 写错会直接报 `not_found`，不会再静默捞全量；`label-list` 能查名→id（`ready-for-agent` 当前是 5）。
 - 配了 `labelIds` 后，结果再按 id 精确过滤一次（REST 的 `labels` 是“任一匹配”语义）。
@@ -661,7 +665,7 @@ foreman doctor --start            # 额外读一次豆包窗口状态（会连�
 - 服务 `~/.foreman/service.port`（端口）/ `foreman.pid` / `service.log`
 - 日志 `~/.foreman/run.log`
 - 锁 `~/.foreman/run.lock`（只管派单/接单侧；进程死了或超 6 小时的锁会被接管，合并不碰这把锁）
-- 工作区 `~/.foreman/worktrees/<仓库>/fix-issue-N`
+- 工作区 `~/.foreman/worktrees/<仓库>/fix-issue-N`（默认全局目录；`worktreeDir` 配了相对路径时是 `<仓库目录>/.worktrees/fix-issue-N`，见下）
 
 工单状态：`planned` / `working` / `done` / `pr-open` / `needs-human` / `blocked` / `escalated` / `reset`。
 `done`/`pr-open`/`needs-human`/`blocked`/`escalated` 都不会再被捞。

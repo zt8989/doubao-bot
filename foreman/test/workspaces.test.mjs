@@ -12,6 +12,7 @@ import {
   mentionsRepo,
   mergeWorkspace,
   reposForIssue,
+  repoWorktreeRoot,
   upsertPr,
   workspacePath,
 } from "../src/workspaces.mjs"
@@ -64,6 +65,17 @@ test("短仓库名只认 owner/name 或 <仓库名>/ 路径，避免 api/web 这
 test("工作区路径按工程分：同一张单在两个仓库各一份", () => {
   assert.equal(workspacePath("/w", repos[0], "fix/issue-284"), "/w/win-ai-harness/fix-issue-284")
   assert.equal(workspacePath("/w", repos[1], "fix/issue-284"), "/w/yyjz-oa-frontend/fix-issue-284")
+})
+
+test("worktreeDir 绝对路径保持老口径：<worktreeDir>/<工程名>", () => {
+  assert.equal(repoWorktreeRoot("/w", repos[0]), "/w/win-ai-harness")
+  assert.equal(repoWorktreeRoot("", repos[0]), "")
+})
+
+test("worktreeDir 相对路径=跟仓库走：工作区建在仓库目录里，不再有工程名一层", () => {
+  assert.equal(repoWorktreeRoot(".worktrees", repos[0]), "/tmp/win-ai-harness/.worktrees")
+  assert.equal(workspacePath(".worktrees", repos[0], "fix/issue-284"), "/tmp/win-ai-harness/.worktrees/fix-issue-284")
+  assert.equal(workspacePath(".worktrees", repos[1], "fix/issue-284"), "/tmp/yyjz-oa-frontend/.worktrees/fix-issue-284")
 })
 
 test("账本 workspaces：同工程覆盖、别的工程保留；老账本只认主仓库", () => {
@@ -161,6 +173,32 @@ test("收尾：workspace 节点只清这次合并那条 PR 所属工程的工作
     assert.equal(cleaned.length, 1)
     assert.equal(cleaned[0].worktree, "/w/b")
     assert.equal(cleaned[0].repoDir, "/tmp/yyjz-oa-frontend")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("收尾：cleanup 节点按 worktreeDir 口径清空目录（相对路径=仓库目录内）", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fm-ws-tidy-"))
+  try {
+    const repoDir = path.join(dir, "repo")
+    fs.mkdirSync(path.join(repoDir, ".worktrees"), { recursive: true })
+    const cfg = { repos: [{ name: "demo", repo: "demo/demo", dir: repoDir, base: "dev" }], worktreeDir: ".worktrees" }
+    const book = new Book(path.join(dir, "state.json"))
+    const out = await NODE_TEARDOWN.cleanup({ book, key: "demo/demo#1", repo: "demo/demo", cfg })
+    assert.match(out.notes.join(""), /删掉空目录/)
+    assert.equal(fs.existsSync(path.join(repoDir, ".worktrees")), false)
+
+    // 绝对路径保持老口径：空目录在 <worktreeDir>/<工程名>
+    const globalRoot = path.join(dir, "wt")
+    fs.mkdirSync(path.join(globalRoot, "demo"), { recursive: true })
+    const out2 = await NODE_TEARDOWN.cleanup({
+      book, key: "demo/demo#1", repo: "demo/demo",
+      cfg: { repos: cfg.repos, worktreeDir: globalRoot },
+    })
+    assert.match(out2.notes.join(""), /删掉空目录/)
+    assert.equal(fs.existsSync(globalRoot), true, "只删工程的空壳层，不删全局根")
+    assert.equal(fs.readdirSync(globalRoot).length, 0)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

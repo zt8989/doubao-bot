@@ -5,7 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { execFileSync } from "node:child_process"
-import { cleanupMergedWorktree } from "../src/gitx.mjs"
+import { cleanupMergedWorktree, createWorktree, ensureWorktreeIgnored } from "../src/gitx.mjs"
 import { notifyText } from "../src/orchestrator.mjs"
 
 function sh(cwd, args) {
@@ -76,6 +76,72 @@ test("worktree 有未提交改动：保留并写清原因，不 force 删除", a
 test("没有 worktree 记录：只说明跳过，不报错", async () => {
   const out = await cleanupMergedWorktree({ repoDir: "/tmp", worktree: "", useHerdr: false })
   assert.match(out.notes.join(""), /跳过本地清理/)
+})
+
+// worktreeDir 相对路径（跟仓库走）的建区口径：worktree 落在主 checkout 里，
+// .git/info/exclude 必须自动排外，主仓的 git add -A / status 不能把 worktree 卷成改动。
+function repoWithOrigin(dir) {
+  const repo = path.join(dir, "repo")
+  fs.mkdirSync(repo)
+  sh(repo, ["init", "-q"])
+  sh(repo, ["config", "user.email", "t@example.com"])
+  sh(repo, ["config", "user.name", "t"])
+  fs.writeFileSync(path.join(repo, "a.txt"), "1\n")
+  sh(repo, ["add", "."])
+  sh(repo, ["commit", "-qm", "init"])
+  const base = sh(repo, ["rev-parse", "--abbrev-ref", "HEAD"]).trim()
+  const origin = path.join(dir, "origin.git")
+  sh(dir, ["init", "-q", "--bare", origin])
+  sh(repo, ["remote", "add", "origin", origin])
+  sh(repo, ["push", "-q", "origin", base])
+  return { repo, base }
+}
+
+test("createWorktree：worktreeDir 在仓库里时自动写 .git/info/exclude，主仓 status 不见 worktree", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-wt-inside-"))
+  try {
+    const { repo, base } = repoWithOrigin(dir)
+    const out = await createWorktree({
+      repoDir: repo,
+      worktreeDir: path.join(repo, ".worktrees"),
+      branch: "fix/issue-1",
+      base,
+      useHerdr: false,
+    })
+    const exclude = path.join(repo, ".git", "info", "exclude")
+    assert.equal(fs.existsSync(out.path), true, "worktree 已建在仓库目录里")
+    assert.ok(fs.readFileSync(exclude, "utf8").includes(".worktrees/"), "排外条目已写入")
+    assert.equal(sh(repo, ["status", "--porcelain"]).trim(), "", "主仓工作区干净：worktree 没被当成未跟踪改动")
+
+    // 复用不重复写；工作区路径换仓也不串（另一份配置不受影响）
+    const again = await createWorktree({
+      repoDir: repo,
+      worktreeDir: path.join(repo, ".worktrees"),
+      branch: "fix/issue-1",
+      base,
+      useHerdr: false,
+    })
+    assert.equal(again.reused, true)
+    assert.equal(fs.readFileSync(exclude, "utf8").split("\n").filter((l) => l.trim() === ".worktrees/").length, 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("ensureWorktreeIgnored：worktree 在仓库外不写；幂等", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-wt-excl-"))
+  try {
+    const repo = path.join(dir, "repo")
+    fs.mkdirSync(path.join(repo, ".git", "info"), { recursive: true })
+    assert.equal(ensureWorktreeIgnored(repo, path.join(dir, "elsewhere", "wt")), false, "仓库外不写")
+    assert.equal(fs.existsSync(path.join(repo, ".git", "info", "exclude")), false)
+
+    assert.equal(ensureWorktreeIgnored(repo, path.join(repo, ".worktrees", "fix-1")), true)
+    assert.equal(ensureWorktreeIgnored(repo, path.join(repo, ".worktrees", "fix-2")), false, "条目已在，不重复写")
+    assert.equal(fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8"), ".worktrees/\n")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("notifyText：合并通知带清理结果与 RESULT 块，方便归档会话", () => {

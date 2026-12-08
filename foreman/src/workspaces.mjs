@@ -5,6 +5,7 @@
 // 这里的口径是：工单牵涉几个工程就建几个工作区，一个工程一个、互不共用；表外的工程由
 // 执行会话用 `foreman ws add` 现开（幂等），不许跨目录、不许在主 checkout 里改。
 import path from "node:path"
+import { expandHome } from "./util.mjs"
 
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
@@ -37,11 +38,22 @@ export function mentionsRepo(text, repoCfg = {}) {
   return new RegExp(`(?<![A-Za-z0-9._/-])${escapeRe(name)}(?![A-Za-z0-9._-])`, "i").test(t)
 }
 
-// 一个工程的工作区：<worktreeDir>/<工程名>/<分支里的 / 换成 ->。
+// worktreeDir 两种口径：
+// - 绝对路径（含 ~ 展开，默认 ~/.foreman/worktrees）→ 全局根：<worktreeDir>/<工程名>，跟老行为一致；
+// - 相对路径（如 ".worktrees"）→ 跟仓库走：<repos[].dir>/<worktreeDir>，worktree 建在仓库自己的目录里。
 // 分隔符统一成正斜杠：这条路径会进账本、进提示词，Windows 上也不能混出反斜杠。
-export function workspacePath(worktreeDir, repoCfg = {}, branch = "") {
+export function repoWorktreeRoot(worktreeDir, repoCfg = {}) {
+  const raw = String(worktreeDir ?? "").trim()
+  if (!raw) return ""
+  const expanded = expandHome(raw)
   const name = String(repoCfg?.name || repoCfg?.repo?.split("/").pop() || "repo")
-  return path.join(String(worktreeDir), name, String(branch).replace(/\//g, "-")).replaceAll("\\", "/")
+  if (path.isAbsolute(expanded)) return path.join(expanded, name).replaceAll("\\", "/")
+  return path.join(String(repoCfg?.dir ?? ""), expanded).replaceAll("\\", "/")
+}
+
+// 一个工程的工作区：<工作区根>/<分支里的 / 换成 ->>。根按 repoWorktreeRoot 的口径解析。
+export function workspacePath(worktreeDir, repoCfg = {}, branch = "") {
+  return path.join(repoWorktreeRoot(worktreeDir, repoCfg), String(branch).replace(/\//g, "-")).replaceAll("\\", "/")
 }
 
 // 账本里这条工单对某个工程的工作区记录。

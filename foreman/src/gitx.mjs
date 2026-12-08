@@ -33,6 +33,31 @@ export async function branchExists(repoDir, branch) {
   }
 }
 
+// worktree 落在主 checkout 里时（worktreeDir 配了相对路径），把它的顶层目录写进
+// .git/info/exclude：不动用户提交的 .gitignore，主仓的 git add -A / status 也不会
+// 把 worktree 内容当成改动卷进来。幂等：已在就跳过。返回是否写了。
+export function ensureWorktreeIgnored(repoDir, wt, log = () => {}) {
+  const rel = path.relative(repoDir, wt).replaceAll("\\", "/")
+  if (!rel || rel.startsWith("..")) return false
+  const entry = `${rel.split("/")[0]}/`
+  // 主 checkout 的 .git 一般是目录；克隆成 worktree 的罕见形态里它是文件（gitdir: 指过去）。
+  const dotGit = path.join(repoDir, ".git")
+  let gitDir = dotGit
+  if (fs.statSync(dotGit).isFile()) {
+    const m = /^gitdir:\s*(.+)\s*$/.exec(fs.readFileSync(dotGit, "utf8")) ?? []
+    if (!m[1]) return false
+    gitDir = path.resolve(repoDir, m[1].trim())
+  }
+  const file = path.join(gitDir, "info", "exclude")
+  const cur = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""
+  const hit = cur.split("\n").map((l) => l.trim()).includes(entry)
+  if (hit) return false
+  fs.mkdirSync(path.join(gitDir, "info"), { recursive: true })
+  fs.writeFileSync(file, `${cur}${cur && !cur.endsWith("\n") ? "\n" : ""}${entry}\n`)
+  log(`已把 ${entry} 写进 .git/info/exclude（主仓 git add -A 不会卷进 worktree）`)
+  return true
+}
+
 // createWorktree：已有就复用（上次没做完的），没有就让 herdr 从 origin/<base> 开。
 export async function createWorktree({
   repoDir,
@@ -55,6 +80,12 @@ export async function createWorktree({
   }
   if (fs.existsSync(wt)) throw new GitError(`目录已存在但不是 git worktree：${wt}`)
   fs.mkdirSync(worktreeDir, { recursive: true })
+  // worktree 在主 checkout 里面（相对路径口径）时先排外，再建目录。
+  try {
+    ensureWorktreeIgnored(repoDir, wt, log)
+  } catch (e) {
+    log(`写 .git/info/exclude 失败（主仓 add -A 可能卷进 worktree）：${String(e.message).slice(0, 200)}`)
+  }
   await fetchBase(repoDir, base)
 
   if (useHerdr) {

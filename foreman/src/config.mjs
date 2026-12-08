@@ -20,6 +20,8 @@ export function agentScheduleCwd(value) {
 
 export const DEFAULTS = {
   stateFile: "state.json",
+  // worktree 根：绝对路径（含 ~）= 全局目录 <worktreeDir>/<工程名>/<分支>；
+  // 相对路径（如 ".worktrees"）= 跟仓库走，建在每个仓库自己的目录里 <repos[].dir>/<worktreeDir>/<分支>。
   worktreeDir: "~/.foreman/worktrees",
   dws: { bin: "dws", mode: "local", model: "auto" },
   // 执行载体：noop = 不开会话（默认，没人真正干活但 clean/tasks 照常工作）；

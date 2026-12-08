@@ -21,7 +21,7 @@ import {
   TERMINAL_ISSUE_STATES,
 } from "./sessionflow.mjs"
 import { enqueueTaskUpdate, deliverTaskUpdate } from "./taskevents.mjs"
-import { findWorkspace, mergeWorkspace, upsertPr } from "./workspaces.mjs"
+import { findWorkspace, mergeWorkspace, repoWorktreeRoot, upsertPr } from "./workspaces.mjs"
 import { WorkflowEngine } from "./workflow/engine.mjs"
 import { NODE_TEARDOWN, runNodeCleanup, resolveIssueKey, issueKeyForPr } from "./workflow/cleaners.mjs"
 import { makeSessionAdapter } from "./workflow/adapters/session.mjs"
@@ -2550,7 +2550,7 @@ export async function handleRequest(ctx, req) {  const id = req?.id
     try {
       wt = await createWorktree({
         repoDir: repoCfg.dir,
-        worktreeDir: path.join(ctx.cfg.worktreeDir, repoCfg.name),
+        worktreeDir: repoWorktreeRoot(ctx.cfg.worktreeDir, repoCfg),
         branch,
         base,
         herdrBin: ctx.cfg.herdr?.bin ?? "herdr",
