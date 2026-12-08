@@ -241,6 +241,8 @@ class ZcodeDriverBase {
     this.queued = new Set()
     // 每会话一条执行链：同一会话的多轮严格串行（上一轮没跑完时 steer/notify 排队）。
     this.chains = new Map()
+    // 后台 exec 探活缓存：paneId → { at, active }（工单 #12，见 #backgroundProbe）。
+    this.bgProbes = new Map()
     this.seq = 0
   }
 
@@ -732,12 +734,15 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     return this.statusShape(entry, await this.isRunning(entry))
   }
 
+  // 在跑判定（工单 #12 活性修正）：进程内跟踪链 > pane 真值（插件上报）> 后台 exec 探活。
+  // 旧口径 `entry.status !== "running" 就不算跑` 有两个洞：turn 一结束（账本落 done）,
+  // pane 后续再进 working 也看不见；agent get 抖一下报空也算 idle——都会误报 finished。
   async isRunning(entry) {
-    if (entry.status !== "running") return false
     if (this.blocking.has(entry.key) || this.pollers.has(entry.key) || this.queued.has(entry.key)) return true
-    if (!entry.paneId) return true // 还在建 workspace/pane，算跑着
+    if (!entry.paneId) return entry.status === "running" // 还在建 workspace/pane，算跑着
     const { status: st } = await this.#agentState(entry.paneId).catch(() => ({ status: "" }))
-    return st === "working" || st === "blocked"
+    if (st === "working" || st === "blocked") return true
+    return this.#backgroundProbe(entry.paneId)
   }
 
   async runningMap() {
@@ -747,11 +752,31 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       const parsed = await this.#json(["agent", "list"], { timeout: 30000 })
       for (const a of parsed?.result?.agents ?? []) states[a.pane_id] = String(a.agent_status ?? "")
     } catch {}
+    const entries = Object.values(this.ledger.data.sessions)
+    const tracked = (entry) => this.blocking.has(entry.key) || this.pollers.has(entry.key) || this.queued.has(entry.key)
+    // 后台 exec 探活（工单 #12）：插件在 turn 结束（Stop hook）就报 idle，但
+    // run_in_background 的长命令还在 pane 里跑（zcode 前台命令有上限，长测试必然走后台）。
+    // TUI 会在 Activity 区渲染「N in background」——插件报空闲的 pane 补一次屏幕探活，
+    // 别把「turn 空闲、exec 在跑」误报成 idle（2026-12-07 工单 653 的误判根因）。
+    const probePaneIds = new Set(
+      entries
+        .filter((entry) => entry.paneId && !tracked(entry) && !["working", "blocked"].includes(states[entry.paneId] ?? ""))
+        .map((entry) => entry.paneId),
+    )
+    const bgActive = new Map()
+    await Promise.all(
+      [...probePaneIds].map(async (paneId) => {
+        if (await this.#backgroundProbe(paneId)) bgActive.set(paneId, true)
+      }),
+    )
     const out = {}
-    for (const entry of Object.values(this.ledger.data.sessions)) {
+    for (const entry of entries) {
       const st = entry.paneId ? states[entry.paneId] ?? "" : ""
-      const running = entry.status === "running" && (this.blocking.has(entry.key) || this.pollers.has(entry.key) || !entry.paneId || st === "working" || st === "blocked")
-      const shape = { running, title: entry.name, active: false }
+      const exec = entry.paneId ? bgActive.has(entry.paneId) : false
+      // pane 真值覆盖账本状态：turn 结束后 pane 又进 working/blocked（人工插手、后台任务唤起）
+      // 也如实报 running；账本 status 只是轮次簿记，不是活性。
+      const running = tracked(entry) || (!entry.paneId && entry.status === "running") || st === "working" || st === "blocked" || exec
+      const shape = { running, title: entry.name, active: false, ...(exec ? { execRunning: true } : {}) }
       // watch 绑的是派单时返回的句柄：openNew 的伪 id（entry.key）、open 的 paneId、真 sess id
       // 都可能是 watch 目标，三键全给（去重）。
       for (const k of new Set([entry.convId, entry.key, entry.sessionId].filter(Boolean))) {
@@ -759,6 +784,31 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       }
     }
     return out
+  }
+
+  // pane 屏幕探活：有活跃后台任务时 TUI Activity 区渲染「N in background」。
+  // 每 pane 15s 缓存一次（watch 轮询 20s 一轮，等于每轮至多一次 pane read）。
+  #backgroundProbe(paneId) {
+    const cached = this.bgProbes.get(paneId)
+    const now = Date.now()
+    if (cached && now - cached.at < 15000) return Promise.resolve(cached.active)
+    const probe = this.#readPane(paneId, 40)
+      .then((text) => /\d+\s+in\s+background/i.test(ZcodeHerdrDriver.#plainText(text)))
+      .catch(() => false)
+      .then((active) => {
+        this.bgProbes.set(paneId, { at: Date.now(), active })
+        return active
+      })
+    // 先占缓存位，避免并发探活打同一 pane
+    this.bgProbes.set(paneId, { at: now, active: cached?.active ?? false })
+    return probe
+  }
+
+  // 去掉 ANSI/OSC 控制序列再匹配屏幕文案（真实 pane read 是原始 PTY 输出）。
+  static #plainText(text) {
+    return String(text ?? "")
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
   }
 
   async archive(target) {

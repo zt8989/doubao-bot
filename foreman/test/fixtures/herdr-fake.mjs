@@ -77,6 +77,9 @@ function completeIfDue(p, now = Date.now()) {
     p.status = "idle"
     p.seq += 2
     p.replies.push(replyFor(p.prompts.at(-1) ?? ""))
+    // 工单 #12：HERDR_FAKE_BG_SCREEN=1 模拟「turn 已结束、后台 exec 还在跑」——
+    // 插件按 Stop hook 报 idle，但 TUI Activity 区渲染 in background（真实 zcode 行为）。
+    if (process.env.HERDR_FAKE_BG_SCREEN === "1") p.screen.push(" Activity · 1 in background · /tasks")
   }
   // HERDR_FAKE_GONE_MS：working 一段时间后 agent 消失（模拟 TUI 退出、注册丢失）。
   const goneMs = Number(process.env.HERDR_FAKE_GONE_MS ?? 0)

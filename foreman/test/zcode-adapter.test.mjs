@@ -23,7 +23,7 @@ function tmpConfig(obj) {
 }
 
 // herdr 载体的适配器：假 herdr CLI + 假 runtime，状态隔离到临时目录。
-function makeHerdrAdapter({ logs, workMs, block, goneMs, zcodeMode, fallbackDir } = {}) {
+function makeHerdrAdapter({ logs, workMs, block, goneMs, bg, zcodeMode, fallbackDir } = {}) {
   const dir = tmpDir()
   const got = logs ?? []
   const stateFile = path.join(dir, "herdr-fake-state.json")
@@ -31,6 +31,9 @@ function makeHerdrAdapter({ logs, workMs, block, goneMs, zcodeMode, fallbackDir 
   // 显式 repo 校验（工单 #11）要求 git 仓库：给每个适配器配一个带 .git 的假仓库供用例取用。
   const repoDir = path.join(dir, "repo")
   fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true })
+  // 工单 #12：bg=1 时 turn 结束后屏幕保留「in background」（后台 exec 还在跑的误报场景）
+  if (bg) process.env.HERDR_FAKE_BG_SCREEN = "1"
+  else delete process.env.HERDR_FAKE_BG_SCREEN
   if (workMs) process.env.HERDR_FAKE_WORK_MS = String(workMs)
   else delete process.env.HERDR_FAKE_WORK_MS
   if (block) process.env.HERDR_FAKE_BLOCK = "1"
@@ -58,6 +61,7 @@ function makeHerdrAdapter({ logs, workMs, block, goneMs, zcodeMode, fallbackDir 
     delete process.env.HERDR_FAKE_WORK_MS
     delete process.env.HERDR_FAKE_BLOCK
     delete process.env.HERDR_FAKE_GONE_MS
+    delete process.env.HERDR_FAKE_BG_SCREEN
     if (prevSettings === undefined) delete process.env.ZCODE_CLI_SETTINGS_FILE
     else process.env.ZCODE_CLI_SETTINGS_FILE = prevSettings
   }
@@ -404,4 +408,52 @@ test("配置：agent 只认 noop/dws/zcode，默认 noop，写错兜底 noop；z
   assert.equal(loadConfig(tmpConfig({ agent: "豆包" })).agent, "noop")
   const cfg = loadConfig(tmpConfig({ agent: "zcode" }))
   assert.deepEqual(cfg.zcode, { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "" })
+})
+
+// ---- 活性上报（工单 #12）：exec 命令运行期间不再误报 idle ----
+
+async function waitForTurnDone(adapter, convId, { max = 80 } = {}) {
+  for (let i = 0; i < max; i++) {
+    if (adapter.driver.resolve(convId)?.status === "done") return true
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  return adapter.driver.resolve(convId)?.status === "done"
+}
+
+test("活性上报（工单 #12）：插件报 idle 但后台 exec 在跑时，不误报 idle", async () => {
+  const { adapter, cleanup } = makeHerdrAdapter({ workMs: 300, bg: true })
+  try {
+    const out = await adapter.deliver({ name: "后台跑测试", prompt: "跑全量" })
+    assert.ok(await waitForTurnDone(adapter, out.convId), "前置：turn 已结束（插件口径 idle）")
+    const map = await adapter.driver.runningMap()
+    assert.equal(map[out.convId].running, true, "屏幕有 in background → 报 running，不误报 idle")
+    assert.equal(map[out.convId].execRunning, true)
+    assert.equal((await adapter.status(out.convId)).reply.finished, false, "status 也不得报 finished")
+  } finally {
+    cleanup()
+  }
+})
+
+test("活性上报（工单 #12）：turn 结束且无后台任务 → 照常 idle；pane working 覆盖账本 done", async () => {
+  const { adapter, dir, cleanup } = makeHerdrAdapter({ workMs: 300 })
+  try {
+    const out = await adapter.deliver({ name: "正常收工", prompt: "干活" })
+    assert.ok(await waitForTurnDone(adapter, out.convId))
+    const map = await adapter.driver.runningMap()
+    assert.equal(map[out.convId].running, false, "真空闲就是 idle，探活不误报 running")
+
+    // pane 真值覆盖账本状态：账本已落 done，但 pane 又进 working（人工插手/后台任务唤起）→ running
+    const stateFile = path.join(dir, "herdr-fake-state.json")
+    const state = JSON.parse(fs.readFileSync(stateFile, "utf8"))
+    const pane = Object.values(state.panes)[0]
+    pane.status = "working"
+    pane.workingSince = Date.now()
+    pane.seq += 1
+    fs.writeFileSync(stateFile, JSON.stringify(state))
+    // 探活缓存里可能存了 false，working 走 pane 真值分支不受缓存影响
+    const map2 = await adapter.driver.runningMap()
+    assert.equal(map2[out.convId].running, true, "pane working 覆盖账本 done，活性以 pane 为准")
+  } finally {
+    cleanup()
+  }
 })
