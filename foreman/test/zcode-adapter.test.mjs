@@ -28,6 +28,9 @@ function makeHerdrAdapter({ logs, workMs, block, goneMs, zcodeMode, fallbackDir 
   const got = logs ?? []
   const stateFile = path.join(dir, "herdr-fake-state.json")
   process.env.HERDR_FAKE_STATE = stateFile
+  // 显式 repo 校验（工单 #11）要求 git 仓库：给每个适配器配一个带 .git 的假仓库供用例取用。
+  const repoDir = path.join(dir, "repo")
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true })
   if (workMs) process.env.HERDR_FAKE_WORK_MS = String(workMs)
   else delete process.env.HERDR_FAKE_WORK_MS
   if (block) process.env.HERDR_FAKE_BLOCK = "1"
@@ -58,7 +61,7 @@ function makeHerdrAdapter({ logs, workMs, block, goneMs, zcodeMode, fallbackDir 
     if (prevSettings === undefined) delete process.env.ZCODE_CLI_SETTINGS_FILE
     else process.env.ZCODE_CLI_SETTINGS_FILE = prevSettings
   }
-  return { adapter, dir, logs: got, cleanup }
+  return { adapter, dir, repoDir, logs: got, cleanup }
 }
 
 test("resolveZcodeCommand：显式命令 > PATH 上的 zcode", () => {
@@ -135,9 +138,9 @@ test("herdr 启动命令：默认拼 --mode yolo，zcode.mode 配了就跟随", 
 })
 
 test("herdr open：阻塞跑完首轮，convId=pane 句柄，回复与轮次留痕都在", async () => {
-  const { adapter, cleanup, logs } = makeHerdrAdapter({ workMs: 300 })
+  const { adapter, cleanup, logs, repoDir } = makeHerdrAdapter({ workMs: 300 })
   try {
-    const out = await adapter.openExecution({ name: "工单A", repo: "/tmp/repo-a", prompt: "你好" })
+    const out = await adapter.openExecution({ name: "工单A", repo: repoDir, prompt: "你好" })
     assert.equal(out.ok, true)
     assert.match(out.convId, /^ws\d+:p1$/)
     assert.match(out.response, /reply\(你好\)/)
@@ -280,10 +283,8 @@ test("herdr agent 消失（TUI 退出）：续说报 agent_gone，不再把消�
 })
 
 test("herdr cwd 口径：deliver 带 repo 用 repo，不带落兜底目录（绝不进程 cwd）", async () => {
-  const { adapter, dir, cleanup } = makeHerdrAdapter({ workMs: 200 })
+  const { adapter, dir, cleanup, repoDir } = makeHerdrAdapter({ workMs: 200 })
   try {
-    const repoDir = path.join(dir, "repo-checkout")
-    fs.mkdirSync(repoDir, { recursive: true })
     const out = await adapter.deliver({ name: "带仓会话", prompt: "开场", repo: repoDir })
     for (let i = 0; i < 40; i++) {
       if (adapter.driver.resolve(out.convId)?.paneId) break
@@ -299,6 +300,28 @@ test("herdr cwd 口径：deliver 带 repo 用 repo，不带落兜底目录（绝
     }
     assert.equal(adapter.driver.resolve(out2.convId).cwd, path.join(dir, "no-project"))
     assert.notEqual(adapter.driver.resolve(out2.convId).cwd, process.cwd())
+  } finally {
+    cleanup()
+  }
+})
+
+test("herdr 显式 repo 校验（工单 #11）：目录存在且是 git 仓库才开，否则拒开", async () => {
+  const { adapter, dir, cleanup } = makeHerdrAdapter({ workMs: 200 })
+  try {
+    // 不存在的目录：不自动建，直接拒
+    const missing = path.join(dir, "不存在的仓库")
+    await assert.rejects(
+      () => adapter.driver.open({ name: "坏路径", repo: missing, prompt: "x" }),
+      /不是可用的 git 工作区.*不自动创建.*ws add/,
+    )
+    assert.ok(!fs.existsSync(missing), "校验失败不该把目录建出来")
+    // 普通非仓库目录：同样拒
+    const plain = path.join(dir, "plain")
+    fs.mkdirSync(plain)
+    await assert.rejects(
+      () => adapter.driver.open({ name: "非仓库", repo: plain, prompt: "x" }),
+      /不是可用的 git 工作区/,
+    )
   } finally {
     cleanup()
   }

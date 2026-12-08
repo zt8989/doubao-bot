@@ -621,9 +621,22 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
 
   // 新会话公共段：建 workspace → 起运行时 → 等主屏 → 注册 agent。返回账本条目。
   async #provision({ name, repo = "" }) {
-    // cwd 口径：repo 显式给 > 配置兜底目录 > 无项目目录常量；目录不存在就建（herdr create 需要真实路径）。
-    const cwd = String(repo ?? "").trim() || this.fallbackDir || NO_PROJECT_DIR
-    fs.mkdirSync(cwd, { recursive: true })
+    // cwd 口径：repo 显式给 > 配置兜底目录 > 无项目目录常量。
+    // 显式 repo 必须是已存在的 git 仓库/worktree（工单 #11）：显式给就信、不存在就 mkdir，
+    // 会开出一条空目录会话，agent 在空目录里开工还不自知；所以缺 .git 直接报错指回 foreman ws add。
+    // 只有无项目兜底目录才自动创建（herdr create 需要真实路径）。
+    const explicit = String(repo ?? "").trim()
+    const cwd = explicit || this.fallbackDir || NO_PROJECT_DIR
+    if (explicit) {
+      if (!fs.existsSync(cwd) || !fs.existsSync(path.join(cwd, ".git"))) {
+        throw new ZcodeError(
+          `repo 不是可用的 git 工作区：${cwd}（目录不存在或缺 .git，不自动创建）。工作区先 foreman ws add 创建，再把它返回的 worktree 绝对路径传进来；无项目的会话省略 repo 参数`,
+          { code: "bad_repo" },
+        )
+      }
+    } else {
+      fs.mkdirSync(cwd, { recursive: true })
+    }
     const parsed = await this.#json(["workspace", "create", "--cwd", cwd, "--label", String(name).slice(0, 60), "--no-focus", "--env", "ZCODE_DISABLE_UPDATE_CHECK=1"], { timeout: 60000 })
     const { workspaceId, paneId } = this.#handles(parsed)
     if (!paneId) throw new ZcodeError(`herdr workspace create 没返回 pane id：${JSON.stringify(parsed).slice(-300)}`)

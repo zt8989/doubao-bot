@@ -3,6 +3,7 @@
 // 本文件保留下部 dispatch/resume 函数仅作旧外部会话兼容，默认主提示词不再指引这条路径。
 // PR 扫描与合并助手仍是独立通道；合并关单后用 foreman clean 清理。
 import fs from "node:fs"
+import path from "node:path"
 import { Book } from "./book.mjs"
 import { builtinPrompt, builtinAgentPromptPath as builtinPromptPath } from "./builtin-prompts.mjs"
 import { repoWorkDir } from "./config.mjs"
@@ -609,8 +610,38 @@ export async function openWorkSession(ctx, req = {}) {
   const repoDir = expandHome(String(req.repo ?? "").trim())
   const taskFile = expandHome(String(req.taskFile ?? "").trim())
   if (issueKey && !/^[^\s#]+#\d+$/.test(issueKey)) throw new Error(`issue 要是 owner/repo#单号 形态：${issueKey}`)
-  if (!repoDir || !fs.existsSync(repoDir)) throw new Error(`repo 要是存在的工作区目录：${repoDir || "（缺）"}`)
+  if (!repoDir || !fs.existsSync(repoDir)) throw new Error(`repo 要是存在的工作区目录：${repoDir || "（缺）"}。工作区还没建？先 foreman ws add --repo <工程名|owner/name> --issue <owner/name>#<单号>，再把它返回的 worktree 绝对路径传给 session open`)
   if (!taskFile || !fs.existsSync(taskFile)) throw new Error(`task-file 要是存在的任务包文件：${taskFile || "（缺）"}`)
+  // 工作区校验（工单 #11）：--repo 必须是真实 git worktree/仓库；带 --issue 时分支须与工单对应。
+  // 在开会话之前把关：空目录/错分支的会话只会让编码智能体在错误的地方开工。
+  if (!fs.existsSync(path.join(repoDir, ".git"))) {
+    throw new Error(`repo 不是 git 仓库/worktree（缺 .git）：${repoDir}。先 foreman ws add --repo <工程名|owner/name> --issue <owner/name>#<单号> 建正规工作区，再把它返回的 worktree 绝对路径传给 session open`)
+  }
+  if (issueKey) {
+    const book = new Book(ctx.cfg.stateFile)
+    const rec = book.issue(issueKey) ?? null
+    const wsList = Array.isArray(rec?.workspaces) && rec.workspaces.length
+      ? rec.workspaces
+      : rec?.worktree
+        ? [{ repo: rec.repo ?? "", branch: rec.branch ?? "", worktree: rec.worktree }]
+        : []
+    const matched = wsList.find((w) => String(w?.worktree ?? "") === repoDir)
+    const ledgerBranch = String(matched?.branch ?? "").trim()
+    let actual = ""
+    try {
+      // branch --show-current：空仓库（unborn 分支）也读得出分支名，rev-parse HEAD 会 128
+      actual = String((await git(["branch", "--show-current"], { cwd: repoDir })).stdout ?? "").trim()
+    } catch {}
+    // 对应口径：账本记录的分支，或 issueBranch 的命名族 fix/issue-<N>[-slug]
+    const number = Number(issueKey.split("#")[1])
+    const patternOk = actual === `fix/issue-${number}` || new RegExp(`^fix/issue-${number}-`).test(actual)
+    if (!actual || (!patternOk && (!ledgerBranch || actual !== ledgerBranch))) {
+      throw new Error(
+        `repo 分支与工单不符：${repoDir} 当前在 ${actual || "（读不到分支）"}，工单 ${issueKey} 期望 ${ledgerBranch || `fix/issue-${number}（或 fix/issue-${number}-<slug>）`}。`
+        + `先 foreman ws add --repo <工程名|owner/name> --issue ${issueKey} 复用/建对工作区，再把 ws add 返回的 worktree 路径传给 session open`,
+      )
+    }
+  }
   const { session } = ctx
   if (typeof session?.openNew !== "function") {
     throw Object.assign(new Error("会话适配器没有 openNew，起不了工作会话"), { code: "no-session-adapter" })
