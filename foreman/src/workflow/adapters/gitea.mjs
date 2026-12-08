@@ -1,12 +1,13 @@
 // Gitea 工单/PR 适配器：workflow 只通过它读写工单与 PR。
 // 换 Jira / GitLab 时照这个形状再写一个即可。
-import { listPulls, listIssues, viewIssue, viewPr, pullPrDiff, mergePr, closeIssue, createPr, commentIssue, editLabels, createIssue, editIssue } from "../../gitea.mjs"
+import { listPulls, listIssues, viewIssue, viewPr, pullPrDiff, mergePr, closeIssue, createPr, commentIssue, editLabels, createIssue, editIssue, assign } from "../../gitea.mjs"
 
 export class GiteaTrackerAdapter {
   constructor({ impl = {} } = {}) {
-    this.impl = { listPulls, listIssues, viewIssue, viewPr, pullPrDiff, mergePr, closeIssue, createPr, commentIssue, editLabels, createIssue, editIssue, ...impl }
+    this.impl = { listPulls, listIssues, viewIssue, viewPr, pullPrDiff, mergePr, closeIssue, createPr, commentIssue, editLabels, createIssue, editIssue, assign, ...impl }
     // 能力位：issueRef = 工单有「右侧分支」字段（Gitea 有；GitHub/Jira 没有，实现时别硬造）。
-    this.capabilities = { issueRef: true }
+    // assignee = 工单可改指派人（接单认领用；没有这概念的 tracker 置 false，流程自动跳过）。
+    this.capabilities = { issueRef: true, assignee: true }
   }
 
   viewIssue(repo, number) {
@@ -59,6 +60,12 @@ export class GiteaTrackerAdapter {
   // 关单时摘接单标签：标签是 close 节点的产物，由它自己收。
   editLabels(repo, number, opts) {
     return this.impl.editLabels(repo, number, opts)
+  }
+
+  // 认领工单：把当前用户加进指派人（add 语义，不撤他人）。已在指派里时 impl 抛 empty_result，
+  // 调用方按幂等收。换 tracker 没有指派概念时实现为空 + capabilities.assignee = false。
+  assign(repo, number, username) {
+    return this.impl.assign(repo, number, username)
   }
 
   async on() {

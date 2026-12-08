@@ -684,6 +684,29 @@ async function routeToRouter(ctx, { type, text, json }) {
   return out
 }
 
+// 接单即认领：把工单指派人更新为当前用户（cfg.pickup.me）。幂等——已在指派里（含并发撞车抛
+// empty_result）当成功跳过；他人已指派也不撤（适配器 add 语义，认领后进「我的」桶）。
+// 失败 warn-and-continue：指派只是账面动作，接单/开工作区不因它受阻。
+async function assignIssueToMe(ctx, { repo, issue, key = "", log = () => {} }) {
+  const label = key || `${repo}#${issue?.number ?? "?"}`
+  const me = String(ctx.cfg?.pickup?.me ?? "").trim()
+  if (!me) return { skipped: "no-me" }
+  if (typeof ctx.gitea?.assign !== "function" || ctx.gitea?.capabilities?.assignee === false) return { skipped: "no-capability" }
+  const current = (Array.isArray(issue?.assignees) ? issue.assignees : [])
+    .map((a) => String(typeof a === "string" ? a : a?.username ?? "").trim())
+    .filter(Boolean)
+  if (current.includes(me)) return { skipped: "already-me" }
+  try {
+    await ctx.gitea.assign(repo, issue.number, me)
+    log(`${label}：工单已指派给 ${me}`)
+    return { assigned: me }
+  } catch (e) {
+    if (e?.code === "empty_result" || /已被指派/.test(String(e?.message ?? ""))) return { skipped: "already-me" }
+    log(`${label}：指派人更新失败，流程照常：${String(e?.message ?? e).slice(0, 200)}`)
+    return { failed: String(e?.message ?? e) }
+  }
+}
+
 // 派单请求：账本记 handed（占槽，容量纪律照旧），事件投 router，由它作为唯一编排者接手。
 // 不建任何编排/工作会话——router 消费事件后在会话内用内部 sub agent 完成编码与审查。
 async function routeIssueToRouter(ctx, { repoCfg, issue, via = "hand" }) {
@@ -696,6 +719,8 @@ async function routeIssueToRouter(ctx, { repoCfg, issue, via = "hand" }) {
     if (prev.state === "handed") return { ok: false, error: "already-handed", message: `${key} 已投给 router，等它接手` }
     if (prev.state === "working" && !prev.lastFailure) return { ok: false, error: "running", message: `${key} 正在跑，先看它的会话` }
   }
+  // 认领先落账面（指派给当前用户），再把单投给 router：查重 guards 已过，这张单从这刻起是我们的。
+  await assignIssueToMe(ctx, { repo: repoCfg.repo, issue, key, log })
   const text = [
     `【Foreman · 接单】工单 ${key}「${issue.title ?? ""}」`,
     issue.url ? `链接：${issue.url}` : "",
@@ -2572,6 +2597,8 @@ export async function handleRequest(ctx, req) {  const id = req?.id
         ctx.log?.(`ws add ${key}：工单右侧分支更新失败，工作区照常：${String(e?.message ?? e).slice(0, 200)}`)
       }
     }
+    // 开工作区也是认领动作：工单还没指派给当前用户就补上（幂等，失败不阻塞工作区交付）。
+    if (issue) await assignIssueToMe(ctx, { repo: String(m[1]), issue, key, log: ctx.log })
     book0.setIssue(key, {
       workspaces,
       repo: rec.repo || keyRepo,

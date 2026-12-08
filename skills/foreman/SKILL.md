@@ -20,6 +20,7 @@ foreman ws add --repo <工程|owner/name> --issue <owner/name>#<N> [--base <基�
 # → 建/复用后自动跑 repos[].worktreeHook（装依赖等，失败不阻塞；结果记账）
 # → 账本没建档时回查 tracker 自举成 planned（所以跳过第 1 步也能直接 ws add）
 # → 分支写进工单右侧 ref（幂等，值已对不重写）
+# → 工单没指派人时指给当前用户（cfg.pickup.me；接单 hand 同样认领；幂等，失败不阻塞）
 
 foreman ws list --issue <owner/name>#<N>   # 这条单开了哪几个工程（没建档回空清单）
 ```

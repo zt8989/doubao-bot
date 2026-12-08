@@ -50,12 +50,17 @@ function gitFixture(dir) {
 
 function fakeTracker(log = []) {
   const impl = {
-    // 可覆写 viewIssue 的 ref 值与标签
+    // 可覆写 viewIssue 的 ref 值、标签与指派人
     issueRef: "",
     issueLabels: ["ready-for-agent"],
+    issueAssignees: [],
     async viewIssue(repo, n) {
       log.push(["viewIssue", repo, n])
-      return { number: n, title: "示例工单", url: `https://gitea.example/${repo}/issues/${n}`, labels: this.issueLabels, ref: this.issueRef }
+      return { number: n, title: "示例工单", url: `https://gitea.example/${repo}/issues/${n}`, labels: this.issueLabels, ref: this.issueRef, assignees: this.issueAssignees }
+    },
+    async assign(repo, n, username) {
+      log.push(["assign", repo, n, username])
+      return { issueNumber: n, action: "assigned", assignees: username }
     },
     async createIssue(repo, { title, body }) {
       log.push(["createIssue", repo, title])
@@ -243,6 +248,66 @@ test("ws add 门禁：--force 绕过（照常建工作区+回写 ref）", async 
     const after = new Book(cfg.stateFile).issue("yyzl/demo#14")
     assert.equal(after.state, "planned")
     assert.equal(after.workspaces.length, 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("ws add 认领：没指派人时指给 pickup.me；已指派不重写；指派失败工作区照常", async () => {
+  const dir = tmpDir()
+  try {
+    const repoDir = gitFixture(dir)
+    const cfg = mkCfg(dir, repoDir)
+    cfg.pickup = { me: "233151" }
+
+    // 未指派 → assign 给当前用户
+    const calls = []
+    const out = await handleRequest(mkCtx(cfg, fakeTracker(calls)), { id: "k1", cmd: "ws add", issue: "yyzl/demo#31", repo: "yyzl/demo" })
+    assert.equal(out.ok, true)
+    assert.ok(calls.some((c) => c[0] === "assign" && c[1] === "yyzl/demo" && c[2] === 31 && c[3] === "233151"), "未指派 → 指给当前用户")
+
+    // 已在指派里 → 不再调 assign（幂等）
+    const calls2 = []
+    const tracker2 = fakeTracker(calls2)
+    tracker2.impl.issueAssignees = ["233151"]
+    await handleRequest(mkCtx(cfg, tracker2), { id: "k2", cmd: "ws add", issue: "yyzl/demo#32", repo: "yyzl/demo" })
+    assert.equal(calls2.filter((c) => c[0] === "assign").length, 0, "已是当前用户不重写")
+
+    // assign 挂了 → 工作区照常交付（warn-and-continue）
+    const tracker3 = fakeTracker()
+    tracker3.impl.assign = async () => { throw new Error("gitea 不可用") }
+    const out3 = await handleRequest(mkCtx(cfg, tracker3), { id: "k3", cmd: "ws add", issue: "yyzl/demo#33", repo: "yyzl/demo" })
+    assert.equal(out3.ok, true, "指派失败不阻塞工作区交付")
+    assert.ok(fs.existsSync(path.join(out3.worktree, ".git")))
+
+    // 没配 pickup.me → 整个认领跳过
+    const calls4 = []
+    const cfg4 = mkCfg(dir, repoDir)
+    await handleRequest(mkCtx(cfg4, fakeTracker(calls4)), { id: "k4", cmd: "ws add", issue: "yyzl/demo#34", repo: "yyzl/demo" })
+    assert.equal(calls4.filter((c) => c[0] === "assign").length, 0, "没配当前用户不指派")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("hand 认领：接单先指派给当前用户，再投 router 记 handed", async () => {
+  const dir = tmpDir()
+  try {
+    const cfg = mkCfg(dir, gitFixture(dir))
+    cfg.pickup = { me: "233151" }
+    const calls = []
+    const routed = []
+    const ctx = mkCtx(cfg, fakeTracker(calls))
+    ctx.notifyRouter = async (e) => { routed.push(e); return { ok: true } }
+    const out = await handleRequest(ctx, { id: "m", cmd: "hand", issue: "yyzl/demo#41" })
+    assert.equal(out.ok, true)
+    assert.equal(out.state, "handed")
+    const ai = calls.findIndex((c) => c[0] === "assign" && c[3] === "233151")
+    assert.ok(ai >= 0, "接单先认领")
+    assert.equal(routed.length, 1)
+    assert.equal(routed[0].type, "issue.hand")
+    const rec = JSON.parse(fs.readFileSync(cfg.stateFile, "utf8"))?.issues?.["yyzl/demo#41"]
+    assert.equal(rec.state, "handed")
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
