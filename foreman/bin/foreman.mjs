@@ -15,6 +15,7 @@ import { git, branchExists } from "../src/gitx.mjs"
 import { ensureService, callRaw, ServiceError, resolvePort, resolveTarget, portFileOf, readPortFile } from "../src/svclient.mjs"
 import { startServer, pingOnce } from "../src/service.mjs"
 import { sessionTasks, formatSessionTasks } from "../src/tasktree.mjs"
+import { safeRestartDecision, waitForSafeWindow, tasksSnapshot } from "../src/restart.mjs"
 import { makeSessionAdapter } from "../src/workflow/adapters/session.mjs"
 
 const HELP = `foreman — 接单编排 + 常驻服务
@@ -68,6 +69,9 @@ const HELP = `foreman — 接单编排 + 常驻服务
   foreman clean <owner/name>#<单号>     合并关单后清 worktree、本地分支、工作会话与这张单的编排会话（幂等）
   foreman clean --all                  清所有终端态工单残留的工作区与会话
   foreman pickup [-c <配置>]        手动催一轮自动巡检（服务按 pickup 配置捞一轮单）
+  foreman service restart [--safe] [--wait] [--timeout <分钟>]
+                            # 重启服务；--safe 无在跑会话才重启（有就拒绝并列出会话名）；
+                            # --wait 等安全窗口自动重启（默认最多 120 分钟，--timeout 调整）
   foreman tasks [--json]                    已分配会话的实时状态与父子树（工单仅作节点元数据）
   foreman sessions                          zcode 载体的会话账本：名字/状态/回复尾部 + zcode --resume 打开命令
   foreman retry <仓库名|owner/name> <工单号> [-c <配置>]
@@ -453,6 +457,77 @@ async function cmdPickup(pos, flags) {
   const r = await callRaw(resolveTarget(cfg), { id: "cli", cmd: "pickup" }, 900000)
   if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
   return out({ ok: true, ...r })
+}
+
+// service restart：重启常驻服务。--safe 是安全重启（工单 #15）：tasks --json 无
+// running 会话才动手，有就拒绝并列出会话名；--wait 等安全窗口自动重启。
+// 重启段复用 stop 的 rpc 收口 + serve --daemon 拉起：先等旧进程真的退了再拉新，
+// 免得新 serve 撞上还没退干净的旧实例报 already-running 后直接退出。
+async function cmdService(pos, flags) {
+  const cfg = loadConfig(flags.config)
+  const sub = String(pos.shift() ?? "")
+  if (sub !== "restart") throw new Error("用法：foreman service restart [--safe] [--wait] [--timeout <分钟>]")
+  if (flags.safe === true) {
+    const check = async () => safeRestartDecision(await tasksSnapshot(cfg))
+    let decision = await check()
+    if (!decision.safe && flags.wait === true) {
+      const timeoutMs = (Number(flags.timeout) || 120) * 60000
+      process.stderr.write(`有在跑会话，等安全窗口（最多 ${Math.round(timeoutMs / 60000)} 分钟）：${decision.running.map((r) => r.name || r.convId).join("、")}\n`)
+      const waited = await waitForSafeWindow({ check, timeoutMs })
+      decision = waited.decision
+      if (!waited.ok) {
+        process.exitCode = 1
+        return out({ ok: false, reason: "timeout", running: decision.running, message: "等超时仍有在跑会话，未重启" })
+      }
+    }
+    if (!decision.safe) {
+      process.exitCode = 1
+      return out({
+        ok: false,
+        reason: "running-sessions",
+        running: decision.running,
+        message: `有 ${decision.running.length} 条在跑会话，拒绝重启（--wait 可等安全窗口）：`
+          + decision.running.map((r) => `${r.name || r.convId}${r.issueKey ? `·${r.issueKey}` : ""}`).join("、"),
+      })
+    }
+    if (decision.statusSource === "unavailable") {
+      process.stderr.write(`注意：会话状态源不可用（${decision.statusError || "无载体状态"}），无法确认在跑会话，按无 running 放行\n`)
+    }
+  }
+  let stopped = false
+  try {
+    const r = await callRaw(resolveTarget(cfg), { id: "cli", cmd: "stop" }, 8000)
+    stopped = r.ok !== false
+  } catch {
+    // 服务本来就没在跑：清掉陈旧 pid/port 文件，直接走拉起。
+    const { servicePaths } = await import("../src/service.mjs")
+    const paths = servicePaths(cfg)
+    for (const f of [paths.pidFile, paths.portFile]) {
+      try { fs.rmSync(f, { force: true }) } catch {}
+    }
+  }
+  if (stopped) {
+    const downDeadline = Date.now() + 6000
+    while (Date.now() < downDeadline) {
+      try {
+        await pingOnce(readPortFile(portFileOf(cfg)) || Number(cfg.service?.http?.port) || 0, 150)
+      } catch { break }
+      await sleep(200)
+    }
+  }
+  const child = spawnDetached(cfg)
+  const deadline = Date.now() + (cfg.service.handshakeTimeoutMs ?? 5000)
+  while (Date.now() < deadline) {
+    await sleep(200)
+    try {
+      const port = readPortFile(portFileOf(cfg))
+      if (!port) continue
+      const r = await pingOnce(port, 200)
+      return out({ ok: true, restarted: true, stopped, safe: flags.safe === true, pid: child.pid, port, info: r })
+    } catch {}
+  }
+  process.exitCode = 1
+  return out({ ok: false, message: `旧服务已停（stopped=${stopped}）但新服务握手超时（spawn pid=${child.pid}）。手动起：foreman serve --daemon；看日志：cat ${cfg.service.logFile}` })
 }
 
 async function cmdRun(pos, flags) {
@@ -895,6 +970,8 @@ async function main() {
       return cmdClean(pos, flags)
     case "pickup":
       return cmdPickup(pos, flags)
+    case "service":
+      return cmdService(pos, flags)
     case "tasks":
       return cmdTasks(pos, flags)
     case "sessions":
