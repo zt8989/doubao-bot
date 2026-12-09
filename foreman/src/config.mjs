@@ -115,6 +115,16 @@ export const DEFAULTS = {
     // 发送失败」，不封顶就会每轮 poll 重发一遍，把调用方会话刷成重复通知。
     maxAttempts: 2,
     events: ["done", "pr-open", "needs-human", "blocked", "escalated", "failed"],
+    // Turn failed 自动续跑（specs-139 案例）：收工形态是中断文案时自动 steer 续跑，
+    // 上限次数防循环；false 或 0 关闭，中断形态直接投「需人工介入」。宽限窗内
+    // （steer 后侧边栏还没翻 running 的延迟）不判「续跑仍失败」，防刚续跑就误报。
+    turnFailedAutoResume: true,
+    turnFailedAutoResumeMax: 1,
+    turnFailedResumeGraceSeconds: 90,
+    // 回投滞留 / 出生画面超时告警（编码-684 案例）：结论入箱后 N 分钟仍未送达、或会话
+    // 投出任务包后 N 分钟仍无模型输出，主动提醒路由（复用 notifyRouter 通道）；false 关闭。
+    deliveryAlert: true,
+    deliveryAlertMinutes: 5,
   },
   // PR 监听：每 intervalSeconds 扫一遍各仓库 open PR；他人候选走合并助手分配，本人 UI 候选走验收指派。
   // 两类候选都只 queue 给router agent；显式 pr assign / pr ui-assign 后才执行对应写操作。

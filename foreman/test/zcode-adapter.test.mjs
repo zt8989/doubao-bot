@@ -23,11 +23,17 @@ function tmpConfig(obj) {
 }
 
 // herdr 载体的适配器：假 herdr CLI + 假 runtime，状态隔离到临时目录。
-function makeHerdrAdapter({ logs, workMs, block, goneMs, busyScreen, birthScreen, zcodeMode, fallbackDir } = {}) {
+function makeHerdrAdapter({ logs, workMs, block, goneMs, bg, busyScreen, birthScreen, zcodeMode, fallbackDir } = {}) {
   const dir = tmpDir()
   const got = logs ?? []
   const stateFile = path.join(dir, "herdr-fake-state.json")
   process.env.HERDR_FAKE_STATE = stateFile
+  // 显式 repo 校验（工单 #11）要求 git 仓库：给每个适配器配一个带 .git 的假仓库供用例取用。
+  const repoDir = path.join(dir, "repo")
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true })
+  // 工单 #12：bg=1 时 turn 结束后屏幕保留「in background」（后台 exec 还在跑的误报场景）
+  if (bg) process.env.HERDR_FAKE_BG_SCREEN = "1"
+  else delete process.env.HERDR_FAKE_BG_SCREEN
   if (workMs) process.env.HERDR_FAKE_WORK_MS = String(workMs)
   else delete process.env.HERDR_FAKE_WORK_MS
   if (block) process.env.HERDR_FAKE_BLOCK = "1"
@@ -61,10 +67,11 @@ function makeHerdrAdapter({ logs, workMs, block, goneMs, busyScreen, birthScreen
     delete process.env.HERDR_FAKE_GONE_MS
     delete process.env.HERDR_FAKE_BUSY_SCREEN
     delete process.env.HERDR_FAKE_BIRTH_SCREEN
+    delete process.env.HERDR_FAKE_BG_SCREEN
     if (prevSettings === undefined) delete process.env.ZCODE_CLI_SETTINGS_FILE
     else process.env.ZCODE_CLI_SETTINGS_FILE = prevSettings
   }
-  return { adapter, dir, logs: got, cleanup }
+  return { adapter, dir, repoDir, logs: got, cleanup }
 }
 
 test("resolveZcodeCommand：显式命令 > PATH 上的 zcode", () => {
@@ -141,9 +148,9 @@ test("herdr 启动命令：默认拼 --mode yolo，zcode.mode 配了就跟随", 
 })
 
 test("herdr open：阻塞跑完首轮，convId=pane 句柄，回复与轮次留痕都在", async () => {
-  const { adapter, cleanup, logs } = makeHerdrAdapter({ workMs: 300 })
+  const { adapter, cleanup, logs, repoDir } = makeHerdrAdapter({ workMs: 300 })
   try {
-    const out = await adapter.openExecution({ name: "工单A", repo: "/tmp/repo-a", prompt: "你好" })
+    const out = await adapter.openExecution({ name: "工单A", repo: repoDir, prompt: "你好" })
     assert.equal(out.ok, true)
     assert.match(out.convId, /^ws\d+:p1$/)
     assert.match(out.response, /reply\(你好\)/)
@@ -372,10 +379,8 @@ test("herdr 出生画面兜底不误判：0 tokens 出生画面不许判收工�
 })
 
 test("herdr cwd 口径：deliver 带 repo 用 repo，不带落兜底目录（绝不进程 cwd）", async () => {
-  const { adapter, dir, cleanup } = makeHerdrAdapter({ workMs: 200 })
+  const { adapter, dir, cleanup, repoDir } = makeHerdrAdapter({ workMs: 200 })
   try {
-    const repoDir = path.join(dir, "repo-checkout")
-    fs.mkdirSync(repoDir, { recursive: true })
     const out = await adapter.deliver({ name: "带仓会话", prompt: "开场", repo: repoDir })
     for (let i = 0; i < 40; i++) {
       if (adapter.driver.resolve(out.convId)?.paneId) break
@@ -391,6 +396,28 @@ test("herdr cwd 口径：deliver 带 repo 用 repo，不带落兜底目录（绝
     }
     assert.equal(adapter.driver.resolve(out2.convId).cwd, path.join(dir, "no-project"))
     assert.notEqual(adapter.driver.resolve(out2.convId).cwd, process.cwd())
+  } finally {
+    cleanup()
+  }
+})
+
+test("herdr 显式 repo 校验（工单 #11）：目录存在且是 git 仓库才开，否则拒开", async () => {
+  const { adapter, dir, cleanup } = makeHerdrAdapter({ workMs: 200 })
+  try {
+    // 不存在的目录：不自动建，直接拒
+    const missing = path.join(dir, "不存在的仓库")
+    await assert.rejects(
+      () => adapter.driver.open({ name: "坏路径", repo: missing, prompt: "x" }),
+      /不是可用的 git 工作区.*不自动创建.*ws add/,
+    )
+    assert.ok(!fs.existsSync(missing), "校验失败不该把目录建出来")
+    // 普通非仓库目录：同样拒
+    const plain = path.join(dir, "plain")
+    fs.mkdirSync(plain)
+    await assert.rejects(
+      () => adapter.driver.open({ name: "非仓库", repo: plain, prompt: "x" }),
+      /不是可用的 git 工作区/,
+    )
   } finally {
     cleanup()
   }
@@ -488,4 +515,52 @@ test("配置：agent 只认 noop/dws/zcode，默认 noop，写错兜底 noop；z
   assert.equal(loadConfig(tmpConfig({ agent: "豆包" })).agent, "noop")
   const cfg = loadConfig(tmpConfig({ agent: "zcode" }))
   assert.deepEqual(cfg.zcode, { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", cleanEnv: false })
+})
+
+// ---- 活性上报（工单 #12）：exec 命令运行期间不再误报 idle ----
+
+async function waitForTurnDone(adapter, convId, { max = 80 } = {}) {
+  for (let i = 0; i < max; i++) {
+    if (adapter.driver.resolve(convId)?.status === "done") return true
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  return adapter.driver.resolve(convId)?.status === "done"
+}
+
+test("活性上报（工单 #12）：插件报 idle 但后台 exec 在跑时，不误报 idle", async () => {
+  const { adapter, cleanup } = makeHerdrAdapter({ workMs: 300, bg: true })
+  try {
+    const out = await adapter.deliver({ name: "后台跑测试", prompt: "跑全量" })
+    assert.ok(await waitForTurnDone(adapter, out.convId), "前置：turn 已结束（插件口径 idle）")
+    const map = await adapter.driver.runningMap()
+    assert.equal(map[out.convId].running, true, "屏幕有 in background → 报 running，不误报 idle")
+    assert.equal(map[out.convId].execRunning, true)
+    assert.equal((await adapter.status(out.convId)).reply.finished, false, "status 也不得报 finished")
+  } finally {
+    cleanup()
+  }
+})
+
+test("活性上报（工单 #12）：turn 结束且无后台任务 → 照常 idle；pane working 覆盖账本 done", async () => {
+  const { adapter, dir, cleanup } = makeHerdrAdapter({ workMs: 300 })
+  try {
+    const out = await adapter.deliver({ name: "正常收工", prompt: "干活" })
+    assert.ok(await waitForTurnDone(adapter, out.convId))
+    const map = await adapter.driver.runningMap()
+    assert.equal(map[out.convId].running, false, "真空闲就是 idle，探活不误报 running")
+
+    // pane 真值覆盖账本状态：账本已落 done，但 pane 又进 working（人工插手/后台任务唤起）→ running
+    const stateFile = path.join(dir, "herdr-fake-state.json")
+    const state = JSON.parse(fs.readFileSync(stateFile, "utf8"))
+    const pane = Object.values(state.panes)[0]
+    pane.status = "working"
+    pane.workingSince = Date.now()
+    pane.seq += 1
+    fs.writeFileSync(stateFile, JSON.stringify(state))
+    // 探活缓存里可能存了 false，working 走 pane 真值分支不受缓存影响
+    const map2 = await adapter.driver.runningMap()
+    assert.equal(map2[out.convId].running, true, "pane working 覆盖账本 done，活性以 pane 为准")
+  } finally {
+    cleanup()
+  }
 })

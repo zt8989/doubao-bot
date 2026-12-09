@@ -258,6 +258,8 @@ class ZcodeDriverBase {
     this.queued = new Set()
     // 每会话一条执行链：同一会话的多轮严格串行（上一轮没跑完时 steer/notify 排队）。
     this.chains = new Map()
+    // 后台 exec 探活缓存：paneId → { at, active }（工单 #12，见 #backgroundProbe）。
+    this.bgProbes = new Map()
     this.seq = 0
   }
 
@@ -735,10 +737,26 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
 
   // 新会话公共段：建 workspace → 起运行时 → 等主屏 → 注册 agent。返回账本条目。
   // cleanEnv（#21）：env -i 白名单起 TUI，掐断 herdr server 从用户 shell 继承的 profile 变量。
-  async #provision({ name, repo = "", cleanEnv = false }) {
-    // cwd 口径：repo 显式给 > 配置兜底目录 > 无项目目录常量；目录不存在就建（herdr create 需要真实路径）。
-    const cwd = String(repo ?? "").trim() || this.fallbackDir || NO_PROJECT_DIR
-    fs.mkdirSync(cwd, { recursive: true })
+  // plainCwd：session open --cwd 的普通目录（reviewer/researcher/acceptance），跳过 git 工作区校验。
+  async #provision({ name, repo = "", plainCwd = false, cleanEnv = false }) {
+    // cwd 口径：repo 显式给 > 配置兜底目录 > 无项目目录常量。
+    // 显式 repo 必须是已存在的 git 仓库/worktree（工单 #11）：显式给就信、不存在就 mkdir，
+    // 会开出一条空目录会话，agent 在空目录里开工还不自知；所以缺 .git 直接报错指回 foreman ws add。
+    // 只有无项目兜底目录与 plainCwd 普通目录才自动创建（herdr create 需要真实路径）。
+    const explicit = String(repo ?? "").trim()
+    const cwd = explicit || this.fallbackDir || NO_PROJECT_DIR
+    if (explicit) {
+      if (plainCwd) {
+        fs.mkdirSync(cwd, { recursive: true })
+      } else if (!fs.existsSync(cwd) || !fs.existsSync(path.join(cwd, ".git"))) {
+        throw new ZcodeError(
+          `repo 不是可用的 git 工作区：${cwd}（目录不存在或缺 .git，不自动创建）。工作区先 foreman ws add 创建，再把它返回的 worktree 绝对路径传进来；无项目的会话省略 repo 参数`,
+          { code: "bad_repo" },
+        )
+      }
+    } else {
+      fs.mkdirSync(cwd, { recursive: true })
+    }
     const parsed = await this.#json(["workspace", "create", "--cwd", cwd, "--label", String(name).slice(0, 60), "--no-focus", "--env", "ZCODE_DISABLE_UPDATE_CHECK=1"], { timeout: 60000 })
     const { workspaceId, paneId } = this.#handles(parsed)
     if (!paneId) throw new ZcodeError(`herdr workspace create 没返回 pane id：${JSON.stringify(parsed).slice(-300)}`)
@@ -750,13 +768,13 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     return { workspaceId, paneId, cwd }
   }
 
-  async open({ name, repo = "", prompt, cleanEnv = false }) {
+  async open({ name, repo = "", prompt, plainCwd = false, cleanEnv = false }) {
     const key = String(name ?? "").trim() || `zcode-open-${++this.seq}`
     this.log(`zcode open ${key}（herdr，阻塞跑首轮）`)
     const entry = { key, name: key, sessionId: "", convId: "", paneId: "", workspaceId: "", cwd: String(repo ?? ""), status: "running", lastReply: "", updatedAt: Date.now() }
     return enqueueChain(this.chains, key, async () => {
       try {
-        const prov = await this.#provision({ name: key, repo, cleanEnv })
+        const prov = await this.#provision({ name: key, repo, plainCwd, cleanEnv })
         Object.assign(entry, prov, { convId: prov.paneId })
         this.ledger.put(entry)
         await this.#turnBlocking({ entry, prompt })
@@ -769,9 +787,9 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     })
   }
 
-  async openNew({ name, prompt, noWait = true, repo = "", cleanEnv = false }) {
+  async openNew({ name, prompt, noWait = true, repo = "", plainCwd = false, cleanEnv = false }) {
     const key = String(name ?? "").trim() || `zcode-new-${++this.seq}`
-    if (!noWait) return this.open({ name: key, prompt, repo, cleanEnv })
+    if (!noWait) return this.open({ name: key, prompt, repo, plainCwd, cleanEnv })
     const slug = key.replace(/\s+/g, "-").slice(0, 60)
     const pseudo = `zcode-${slug}-${++this.seq}`
     this.log(`zcode open ${key}（herdr 后台跑首轮，伪 id ${pseudo}）`)
@@ -781,7 +799,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     // 新会话没有前轮要排队：直接开工，保证 deliver 返回时 status 立刻可见 running。
     enqueueChain(this.chains, pseudo, async () => {
       try {
-        const prov = await this.#provision({ name: key, repo, cleanEnv })
+        const prov = await this.#provision({ name: key, repo, plainCwd, cleanEnv })
         Object.assign(entry, prov, { convId: prov.paneId })
         this.ledger.put(entry)
         await this.#turnBackground({ entry, prompt })
@@ -839,12 +857,15 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     return this.statusShape(entry, await this.isRunning(entry))
   }
 
+  // 在跑判定（工单 #12 活性修正）：进程内跟踪链 > pane 真值（插件上报）> 后台 exec 探活。
+  // 旧口径 `entry.status !== "running" 就不算跑` 有两个洞：turn 一结束（账本落 done）,
+  // pane 后续再进 working 也看不见；agent get 抖一下报空也算 idle——都会误报 finished。
   async isRunning(entry) {
-    if (entry.status !== "running") return false
     if (this.blocking.has(entry.key) || this.pollers.has(entry.key) || this.queued.has(entry.key)) return true
-    if (!entry.paneId) return true // 还在建 workspace/pane，算跑着
+    if (!entry.paneId) return entry.status === "running" // 还在建 workspace/pane，算跑着
     const { status: st } = await this.#agentState(entry.paneId).catch(() => ({ status: "" }))
-    return st === "working" || st === "blocked"
+    if (st === "working" || st === "blocked") return true
+    return this.#backgroundProbe(entry.paneId)
   }
 
   async runningMap() {
@@ -854,11 +875,31 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       const parsed = await this.#json(["agent", "list"], { timeout: 30000 })
       for (const a of parsed?.result?.agents ?? []) states[a.pane_id] = String(a.agent_status ?? "")
     } catch {}
+    const entries = Object.values(this.ledger.data.sessions)
+    const tracked = (entry) => this.blocking.has(entry.key) || this.pollers.has(entry.key) || this.queued.has(entry.key)
+    // 后台 exec 探活（工单 #12）：插件在 turn 结束（Stop hook）就报 idle，但
+    // run_in_background 的长命令还在 pane 里跑（zcode 前台命令有上限，长测试必然走后台）。
+    // TUI 会在 Activity 区渲染「N in background」——插件报空闲的 pane 补一次屏幕探活，
+    // 别把「turn 空闲、exec 在跑」误报成 idle（2026-12-07 工单 653 的误判根因）。
+    const probePaneIds = new Set(
+      entries
+        .filter((entry) => entry.paneId && !tracked(entry) && !["working", "blocked"].includes(states[entry.paneId] ?? ""))
+        .map((entry) => entry.paneId),
+    )
+    const bgActive = new Map()
+    await Promise.all(
+      [...probePaneIds].map(async (paneId) => {
+        if (await this.#backgroundProbe(paneId)) bgActive.set(paneId, true)
+      }),
+    )
     const out = {}
-    for (const entry of Object.values(this.ledger.data.sessions)) {
+    for (const entry of entries) {
       const st = entry.paneId ? states[entry.paneId] ?? "" : ""
-      const running = entry.status === "running" && (this.blocking.has(entry.key) || this.pollers.has(entry.key) || !entry.paneId || st === "working" || st === "blocked")
-      const shape = { running, title: entry.name, active: false }
+      const exec = entry.paneId ? bgActive.has(entry.paneId) : false
+      // pane 真值覆盖账本状态：turn 结束后 pane 又进 working/blocked（人工插手、后台任务唤起）
+      // 也如实报 running；账本 status 只是轮次簿记，不是活性。
+      const running = tracked(entry) || (!entry.paneId && entry.status === "running") || st === "working" || st === "blocked" || exec
+      const shape = { running, title: entry.name, active: false, ...(exec ? { execRunning: true } : {}) }
       // watch 绑的是派单时返回的句柄：openNew 的伪 id（entry.key）、open 的 paneId、真 sess id
       // 都可能是 watch 目标，三键全给（去重）。
       for (const k of new Set([entry.convId, entry.key, entry.sessionId].filter(Boolean))) {
@@ -866,6 +907,31 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       }
     }
     return out
+  }
+
+  // pane 屏幕探活：有活跃后台任务时 TUI Activity 区渲染「N in background」。
+  // 每 pane 15s 缓存一次（watch 轮询 20s 一轮，等于每轮至多一次 pane read）。
+  #backgroundProbe(paneId) {
+    const cached = this.bgProbes.get(paneId)
+    const now = Date.now()
+    if (cached && now - cached.at < 15000) return Promise.resolve(cached.active)
+    const probe = this.#readPane(paneId, 40)
+      .then((text) => /\d+\s+in\s+background/i.test(ZcodeHerdrDriver.#plainText(text)))
+      .catch(() => false)
+      .then((active) => {
+        this.bgProbes.set(paneId, { at: Date.now(), active })
+        return active
+      })
+    // 先占缓存位，避免并发探活打同一 pane
+    this.bgProbes.set(paneId, { at: now, active: cached?.active ?? false })
+    return probe
+  }
+
+  // 去掉 ANSI/OSC 控制序列再匹配屏幕文案（真实 pane read 是原始 PTY 输出）。
+  static #plainText(text) {
+    return String(text ?? "")
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
   }
 
   async archive(target) {

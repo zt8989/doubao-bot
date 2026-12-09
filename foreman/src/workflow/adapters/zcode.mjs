@@ -24,8 +24,8 @@ export class ZcodeSessionAdapter {
     return this.driver.send(name, prompt)
   }
 
-  deliver({ name, prompt, noWait = true, repo = "", cleanEnv = false } = {}) {
-    return this.driver.openNew({ name, prompt, noWait, repo, cleanEnv })
+  deliver({ name, prompt, noWait = true, repo = "", plainCwd = false, cleanEnv = false } = {}) {
+    return this.driver.openNew({ name, prompt, noWait, repo, plainCwd, cleanEnv })
   }
 
   status(target) {

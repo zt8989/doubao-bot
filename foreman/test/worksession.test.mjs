@@ -4,14 +4,17 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { execSync } from "node:child_process"
 import { openWorkSession } from "../src/sessionflow.mjs"
 import { handleRequest } from "../src/service.mjs"
 import { Book } from "../src/book.mjs"
 
-function fixture() {
+function fixture({ branch = "fix/issue-18" } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-worksession-"))
   const repoDir = path.join(dir, "worktree")
+  // 工作区校验（工单 #11）要求真实 git worktree：初始化一个，分支按用例给。
   fs.mkdirSync(repoDir)
+  execSync(`git init -q -b ${branch}`, { cwd: repoDir })
   const taskFile = path.join(dir, "task.md")
   fs.writeFileSync(taskFile, "工单：o/r#18\n验收：改完自测通过")
   const opened = []
@@ -108,7 +111,8 @@ test("openWorkSession：--repo 与 --cwd 互斥；--cwd 缺目录同样报错", 
 test("openWorkSession：参数校验（role/repo/task-file）", async () => {
   const { ctx, repoDir, taskFile } = fixture()
   await assert.rejects(() => openWorkSession(ctx, { role: "boss", repo: repoDir, taskFile }), /role 只支持/)
-  await assert.rejects(() => openWorkSession(ctx, { role: "coder", taskFile }), /--repo\/--cwd 要是存在的目录/)
+  // 合并口径：master 前缀「--repo/--cwd 要是存在的目录」+ followups 的 ws add 指引
+  await assert.rejects(() => openWorkSession(ctx, { role: "coder", taskFile }), /--repo\/--cwd 要是存在的目录.*ws add/)
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir }), /task-file 要是存在/)
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile: path.join(repoDir, "不存在.md") }), /task-file 要是存在/)
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile, issue: "没有单号" }), /owner\/repo#单号/)
@@ -222,4 +226,37 @@ test("markSelfReported/clearIdle：续说唤起新一轮时主动回投标记作
   const after = new Book(stateFile).notified["t1"]
   assert.equal(after.idle, false)
   assert.equal(after.selfReportedAt, "", "新一轮开始，上一轮自报标记作废")
+})
+
+// ---- 工作区校验（工单 #11）：目录须为存在的 git worktree，带 --issue 时分支须与工单对应 ----
+
+test("openWorkSession：普通非仓库目录拒开，报错含 ws add 指引", async () => {
+  const { ctx, dir, taskFile } = fixture()
+  const plain = path.join(dir, "plain-dir")
+  fs.mkdirSync(plain)
+  await assert.rejects(
+    () => openWorkSession(ctx, { role: "coder", repo: plain, taskFile }),
+    /不是 git 仓库\/worktree.*foreman ws add/,
+  )
+})
+
+test("openWorkSession：分支与工单不符拒开；账本记录的分支也算对应", async () => {
+  const { ctx, dir, repoDir, taskFile } = fixture({ branch: "master" })
+  await assert.rejects(
+    () => openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile, issue: "o/r#18" }),
+    /分支与工单不符.*master.*fix\/issue-18.*foreman ws add/,
+  )
+  // 账本里这条单的工作区记录了 master 分支：记录值就是权威期望，放行
+  const book = new Book(ctx.cfg.stateFile)
+  book.setIssue("o/r#18", { state: "working", workspaces: [{ repo: "o/r", branch: "master", worktree: repoDir }] })
+  const r = await openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile, issue: "o/r#18" })
+  assert.equal(r.ok, true)
+  assert.equal(r.watch.role, "coder")
+})
+
+test("openWorkSession：合法路径行为不变（git worktree + fix/issue-N 分支直接放行）", async () => {
+  const { ctx, repoDir, taskFile, opened } = fixture({ branch: "fix/issue-653-slug" })
+  const r = await openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile, issue: "o/r#653" })
+  assert.equal(r.ok, true)
+  assert.equal(opened[0].repo, repoDir)
 })

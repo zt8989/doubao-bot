@@ -19,6 +19,9 @@ function mkCtx({ runningMap, status, notify }) {
   }
   const book = new Book(cfg.stateFile)
   book.setWatch({ target: "conv-a", name: "w", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "boss" })
+  // 收工前置校验（工单 #10）要求该单已有 PR 才算交付完整：这批用例考的是轮询与投递机制，
+  // 给账本播一条 PR 让「收工」按原语义走；缺 PR 的降级行为单独有专测。
+  book.setIssue("demo/demo#1", { state: "pr-open", prs: [{ repo: "demo/demo", pr: 12, prUrl: "" }] })
   const calls = { status: 0, info: 0, notified: [], queued: [] }
   const inbox = new InboxStore(new DatabaseSync(path.join(dir, "console.db")))
   const ctx = {
@@ -309,7 +312,7 @@ test("普通最终回复：只入 Inbox，由 Worker 投给编排，不拼整段
     }
     const book = new Book(cfg.stateFile)
     book.setWatch({ target: "conv-worker", name: "w", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "boss" })
-    book.setIssue("demo/demo#1", { state: "working", title: "统一路由", orchestrator: "conv-orch" })
+    book.setIssue("demo/demo#1", { state: "working", title: "统一路由", orchestrator: "conv-orch", prs: [{ repo: "demo/demo", pr: 12, prUrl: "" }] })
     const queued = []
     inbox = new InboxStore(new DatabaseSync(path.join(dir, "console.db")))
     const ctx = {
@@ -419,6 +422,55 @@ test("主动回投免重：会话已 task report 的这轮，轮询不再重复�
   }
 })
 
+// ---- 收工前置校验（工单 #10）：缺 PR 不许静默收工 ----
+
+test("缺 PR 的收工降级为「未完成」投递，附缺失项；送达后同样休眠等续跑", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-poll-no-pr-"))
+  let inbox
+  try {
+    const cfg = {
+      stateFile: path.join(dir, "state.json"),
+      notify: { enabled: true, session: "boss", events: ["done"] },
+      deliver: { mode: "existing" },
+    }
+    const book = new Book(cfg.stateFile)
+    book.setWatch({ target: "conv-a", name: "coder", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "boss" })
+    book.setIssue("demo/demo#1", { state: "working", orchestrator: "conv-orch" })
+    const queued = []
+    inbox = new InboxStore(new DatabaseSync(path.join(dir, "console.db")))
+    const ctx = {
+      cfg, book, inbox,
+      state: { polling: false, watchers: new Map(), dwsErrors: 0, notifiedCount: 0 },
+      log: () => {},
+      gitea: {},
+      session: {
+        runningMap: async () => ({ "conv-a": { running: false, title: "coder" } }),
+        status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
+        info: async () => ({ lastReply: "改完了。" }),
+        queue: async (target, text) => { queued.push({ target, text }) },
+      },
+    }
+    const worker = new AgentWorker({ store: inbox, retryMs: 0, handlers: { "task.update": async (batch) => {
+      for (const event of batch) await deliverTaskUpdate(ctx, event)
+    } } })
+
+    const r = await pollOnce(ctx)
+    assert.equal(r.unfinished, 1, "降级要计数，方便巡检一眼看到")
+    await worker.runOnce()
+    assert.equal(queued.length, 1)
+    assert.match(queued[0].text, /状态：unfinished/)
+    assert.match(queued[0].text, /缺失项：/)
+    assert.match(queued[0].text, /还没有任何 PR/)
+    assert.match(queued[0].text, /不要按收工推进/)
+    assert.match(queued[0].text, /最终回复原文/, "半途停下的会话也要把最后的话带给路由")
+    const led = new Book(cfg.stateFile).notified["conv-a"]
+    assert.equal(led.idle, true, "未完成投递同样休眠：等续跑 steer 唤醒，不重复投")
+  } finally {
+    inbox.close?.()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("新一轮开始（wokeAt 晚于自报）：旧主动回投标记不再拦新结论", async () => {
   const { ctx, dir, drain, inbox } = mkCtx({
     runningMap: async () => ({ "conv-a": { running: false, title: "w" } }),
@@ -432,6 +484,47 @@ test("新一轮开始（wokeAt 晚于自报）：旧主动回投标记不再拦�
     assert.equal(pending.length, 1, "新一轮结论照常入箱")
     await drain()
     assert.equal(new Book(ctx.cfg.stateFile).notified["conv-a"]?.idle, true)
+  } finally {
+    inbox.close?.()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("reviewer 会话不开 PR：watch.role=reviewer 豁免收工校验", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-poll-reviewer-"))
+  let inbox
+  try {
+    const cfg = {
+      stateFile: path.join(dir, "state.json"),
+      notify: { enabled: true, session: "boss", events: ["done"] },
+      deliver: { mode: "existing" },
+    }
+    const book = new Book(cfg.stateFile)
+    book.setWatch({ target: "conv-a", name: "reviewer", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "boss", role: "reviewer" })
+    book.setIssue("demo/demo#1", { state: "pr-open", orchestrator: "conv-orch" })
+    const queued = []
+    inbox = new InboxStore(new DatabaseSync(path.join(dir, "console.db")))
+    const ctx = {
+      cfg, book, inbox,
+      state: { polling: false, watchers: new Map(), dwsErrors: 0, notifiedCount: 0 },
+      log: () => {},
+      gitea: {},
+      session: {
+        runningMap: async () => ({ "conv-a": { running: false, title: "reviewer" } }),
+        status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
+        info: async () => ({ lastReply: '{"conclusion":"non_blocking","issues":[]}' }),
+        queue: async (target, text) => { queued.push({ target, text }) },
+      },
+    }
+    const worker = new AgentWorker({ store: inbox, retryMs: 0, handlers: { "task.update": async (batch) => {
+      for (const event of batch) await deliverTaskUpdate(ctx, event)
+    } } })
+
+    await pollOnce(ctx)
+    await worker.runOnce()
+    assert.equal(queued.length, 1)
+    assert.match(queued[0].text, /状态：finished/, "reviewer 不开 PR，照常按收工投递")
+    assert.doesNotMatch(queued[0].text, /缺失项/)
   } finally {
     inbox.close?.()
     fs.rmSync(dir, { recursive: true, force: true })

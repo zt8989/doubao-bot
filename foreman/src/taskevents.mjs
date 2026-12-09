@@ -1,5 +1,6 @@
 import { routerOnce } from "./core/router.mjs"
 import { Book } from "./book.mjs"
+import { issuePrs } from "./workspaces.mjs"
 
 // 任务 → 所属 Agent 的唯一归属规则。优先使用工单绑定的编排，兼容补派监听与旧账本。
 export function taskOwner(book, watcher = {}) {
@@ -18,7 +19,24 @@ export function taskOwner(book, watcher = {}) {
   return { owner: owner ?? "", viaInspector: Boolean(owner && owner === router && !issue?.orchestrator && !watcher.parent && !session?.parent && !watcher.notifyTo) }
 }
 
-export function taskUpdateText({ watcher = {}, phase = "", owner = "", finalText = "" } = {}) {
+// 收工前置校验（工单 #10）：工单绑定的编码会话投「收工」前，该单必须已有 PR（账本 prs[] 或老字段 pr）。
+// 缺失就把 finished/settled 降级为 unfinished，附缺失项——不静默收工，路由据此续问原会话补齐。
+// reviewer 会话不开 PR（role=reviewer），不参与校验；没绑工单的监听也不参与。
+export function finishDeliveryGuard({ watcher = {}, issue = null, phase = "" } = {}) {
+  const base = { phase: String(phase ?? ""), missing: [] }
+  if (!["finished", "settled"].includes(base.phase)) return base
+  const w = watcher ?? {}
+  if (String(w.role ?? "").trim() === "reviewer") return base
+  const key = String(w.issueKey ?? "").trim()
+  if (!key) return base
+  if (issuePrs(issue ?? {}, String(w.repo ?? "")).length) return base
+  return {
+    phase: "unfinished",
+    missing: [`${key} 还没有任何 PR（没 push 或没 foreman pr open），交付不完整`],
+  }
+}
+
+export function taskUpdateText({ watcher = {}, phase = "", owner = "", finalText = "", missing = [] } = {}) {
   const lines = [
     "【Foreman · 工作会话状态变化】",
     `任务：${watcher.name || watcher.target || "（未命名）"}${watcher.target ? `（${watcher.target}）` : ""}`,
@@ -28,7 +46,11 @@ export function taskUpdateText({ watcher = {}, phase = "", owner = "", finalText
     "",
     "这是任务状态与最终回复的可靠投递，不是业务结论。请由你结合提交、diff、测试和工单决定后续动作；是否开 PR、续跑和收尾均由编排智能体判断，Foreman 不自动补充业务决定。",
   ]
-  if (["finished", "settled"].includes(phase)) {
+  if (phase === "unfinished" && missing.length) {
+    lines.push("", "缺失项：", ...missing.map((m) => `- ${m}`))
+    lines.push("收工条件不满足，这不是完成的交付：请按缺失项续问原会话补齐（foreman steer），不要按收工推进。")
+  }
+  if (["finished", "settled", "unfinished"].includes(phase)) {
     lines.push("", "最终回复原文：", String(finalText ?? "").trim() || "（会话没有可读取的最终回复）")
   } else if (phase === "failed") {
     lines.push("", "失败原因：", String(finalText ?? "").trim() || "（载体未给出失败原因）", "", "请结合任务包决定：steer 原会话续跑一次，或重派；不要默认任务已完成。")
@@ -38,7 +60,7 @@ export function taskUpdateText({ watcher = {}, phase = "", owner = "", finalText
 
 // 只入持久 Inbox。调用方不得在 enqueue 成功后提前 markIdle/markNotified；这些账本由 Worker 送达后推进。
 // running（还在跑）与 gone（多为正常归档）都不是业务结论：一律不投递，编排只收 finished/settled。
-export function enqueueTaskUpdate(ctx, { watcher, phase, fingerprint = "", finalText = "", observedAt = new Date() } = {}) {
+export function enqueueTaskUpdate(ctx, { watcher, phase, fingerprint = "", finalText = "", missing = [], observedAt = new Date() } = {}) {
   const name = String(phase ?? "")
   if (name === "running" || name === "gone") return { ok: false, reason: `${name}-not-notified` }
   if (!ctx.inbox) return { ok: false, reason: "no-inbox" }
@@ -48,7 +70,7 @@ export function enqueueTaskUpdate(ctx, { watcher, phase, fingerprint = "", final
   if (!owner) return { ok: false, reason: "no-owner" }
   const at = observedAt instanceof Date ? observedAt : new Date(observedAt)
   const stamp = at.toISOString()
-  const text = taskUpdateText({ watcher, phase, owner, finalText })
+  const text = taskUpdateText({ watcher, phase, owner, finalText, missing })
   const outcome = ctx.inbox.enqueue({
     kind: "task.update",
     text,
@@ -64,6 +86,7 @@ export function enqueueTaskUpdate(ctx, { watcher, phase, fingerprint = "", final
       phase,
       fingerprint,
       finalText: String(finalText ?? ""),
+      missing: Array.isArray(missing) ? missing.map((m) => String(m)) : [],
       observedAt: stamp,
     },
     dedupeKey: `task:${watcher.target}:${phase}:${fingerprint || stamp}`,
@@ -72,7 +95,107 @@ export function enqueueTaskUpdate(ctx, { watcher, phase, fingerprint = "", final
   return { ...outcome, ok: true, owner, text }
 }
 
-// 归属会话已消失：不在侧边栏（dws）或账本里没有条目（zcode 载体被清/切换），都觸发 router 兜底。
+// ---- 收工有效性三修（2026-12-09 路由实证的三类可靠性缺口）----
+
+// A·假收工过滤（researcher-1030 案例）：会话刚 open、模型尚未作答（累计 0 token），
+// info.messages 里没有任何 assistant 输出，lastReply 只是 dws 兜底回显的用户任务包全文
+// （出生画面）。这不是业务结论：投出去路由会误判会话死亡、重派造成双跑。
+// 空回复与读不到 messages 的老驱动不拦（保持原行为）。
+export function finalReplyUnborn(info = null) {
+  const text = String(info?.lastReply ?? "").trim()
+  if (!text) return false
+  const messages = Array.isArray(info?.messages) ? info.messages : null
+  if (!messages) return false
+  const isAssistant = (m) => ["assistant", "bot", "ai"].includes(String(m?.role ?? m?.from ?? "").trim().toLowerCase())
+  return !messages.some(isAssistant)
+}
+
+// B·Turn failed 形态（specs-139 编码 1504 / 审查-1424 案例）：载体把这轮判 finished，
+// 但最终回复是中断文案——不是交付，路由必须人工 steer 才能续跑。
+const TURN_FAILED_SHAPE = /turn failed|the reply ended before it was complete/i
+
+export function turnFailedShape(finalText = "") {
+  return TURN_FAILED_SHAPE.test(String(finalText ?? ""))
+}
+
+// 自动续跑 steer 文本模板：从中断点接着原任务包交付。
+export const TURN_FAILED_RESUME_TEXT = "刚才一轮中断了，请从中断点继续完成并按原任务包交付。"
+
+// 自动续跑用完仍中断：投「需人工介入」，缺失项带中断点摘要。
+export function turnFailedMissing(finalText = "", attempts = 0) {
+  const tail = String(finalText ?? "").trim().replace(/\s+/g, " ").slice(-300)
+  const head = attempts > 0
+    ? `会话轮次中断（Turn failed）：已自动续跑 ${attempts} 次仍中断，需人工介入接手续跑`
+    : "会话轮次中断（Turn failed）：自动续跑未启用或失败，需人工介入接手续跑"
+  return tail ? `${head}；中断点摘要：…${tail}` : head
+}
+
+// C·回投滞留告警（编码-684 / 验收-1123 / 审查-1418 案例）：结论已入箱却迟迟没送达
+// （Worker 反复重试、router 会话堵住、事件滞留），路由只能手动 watch poll 或翻 replyTail。
+// 滞留超过 N 分钟（notify.deliveryAlertMinutes，默认 5，false 关闭）主动提醒路由一次；
+// 出生画面（A 判定 unborn）挂起超时也走同一条通道提醒。同一事件/会话只告警一次。
+export function deliveryAlertConfig(cfg = {}) {
+  const enabled = cfg?.notify?.deliveryAlert !== false
+  const raw = Number(cfg?.notify?.deliveryAlertMinutes ?? 5)
+  const minutes = Number.isFinite(raw) && raw > 0 ? raw : 5
+  return { enabled, minutes }
+}
+
+export async function sweepDeliveryAlerts(ctx, { now = new Date(), watchers = [] } = {}) {
+  const log = ctx?.log ?? (() => {})
+  const { enabled, minutes } = deliveryAlertConfig(ctx?.cfg ?? {})
+  if (!enabled) return { ok: true, skipped: "disabled", alerted: 0 }
+  if (!ctx?.inbox || typeof ctx.inbox.list !== "function") return { ok: true, skipped: "no-inbox", alerted: 0 }
+  const notify = ctx.notifyRouter ?? ctx.notifyInspector
+  if (typeof notify !== "function") return { ok: true, skipped: "no-notify", alerted: 0 }
+  const book = ctx.book ?? (ctx.cfg?.stateFile ? new Book(ctx.cfg.stateFile) : null)
+  if (!book) return { ok: true, skipped: "no-book", alerted: 0 }
+  const cutoff = now.getTime() - minutes * 60000
+  let alerted = 0
+  const stuck = ctx.inbox.list({ limit: 200 }).filter((event) =>
+    event.kind === "task.update"
+    && ["pending", "processing"].includes(event.status)
+    && Number.isFinite(Date.parse(event.createdAt ?? "")) && Date.parse(event.createdAt) <= cutoff)
+  for (const event of stuck) {
+    const alertKey = `inbox:${event.id}`
+    if (book.deliveryAlerts[alertKey]) continue
+    const p = event.payload ?? {}
+    const lastError = String(event.lastError ?? "").trim()
+    const text = [
+      "【Foreman · 回投滞留告警】",
+      `任务：${p.taskName || p.taskId || "（未命名）"}（工单 ${p.issueKey || "未绑定"}）`,
+      `状态：${p.phase || "?"} 的结论已入箱超过 ${minutes} 分钟仍未送达（Inbox 事件 #${event.id}，已尝试 ${event.attempts} 次${lastError ? `，最后错误：${lastError}` : ""}）。`,
+      "请用 foreman sessions 查 replyTail 或 steer 补交，别让结论丢在队列里。",
+    ].join("\n")
+    await notify(text)
+    book.markDeliveryAlert(alertKey, { taskId: String(p.taskId ?? ""), phase: String(p.phase ?? "") })
+    alerted++
+    log(`回投滞留告警 ${p.taskName || p.taskId}：事件 #${event.id} 滞留超过 ${minutes} 分钟，已提醒路由`)
+  }
+  // 出生画面超时：判定 unborn 后一直没动静（轮次没启动），超时提醒路由处置。
+  for (const w of watchers) {
+    if (!w?.target) continue
+    const led = book.notified[String(w.target)] ?? {}
+    if (led.observedPhase !== "unborn" || led.gone) continue
+    const at = Date.parse(led.observedAt ?? "")
+    if (!Number.isFinite(at) || at > cutoff) continue
+    const alertKey = book.unbornAlertKey(w.target)
+    if (book.deliveryAlerts[alertKey]) continue
+    const text = [
+      "【Foreman · 假收工超时告警】",
+      `任务：${w.name || w.target}（${w.target}）（工单 ${w.issueKey || "未绑定"}）`,
+      `状态：任务包投出后超过 ${minutes} 分钟仍没有任何模型输出（出生画面判定于 ${led.observedAt}），轮次可能没启动。`,
+      "请用 foreman sessions 查 replyTail 或 steer 补交/重派。",
+    ].join("\n")
+    await notify(text)
+    book.markDeliveryAlert(alertKey, { taskId: String(w.target) })
+    alerted++
+    log(`假收工超时告警 ${w.name || w.target}：超过 ${minutes} 分钟无模型输出，已提醒路由`)
+  }
+  return { ok: true, alerted }
+}
+
+// 归属会话已消失：不在侧边栏（dws）或账本里没有条目（zcode 载体被清/切换），都触发 router 兜底。
 const SESSION_GONE = /侧边栏里没有任务|账本里没有会话/
 
 async function routeTaskUpdate(ctx, event, { fallbackFrom = "" } = {}) {
@@ -122,7 +245,9 @@ export async function deliverTaskUpdate(ctx, event) {
       book.markSteer(deliveredTarget, { kind: `task:${p.phase || "update"}`, chars: String(event.text ?? "").length })
     }
     book.markTaskObserved(p.taskId, p.phase, { fingerprint: p.fingerprint })
-    if (["finished", "settled", "failed"].includes(p.phase)) {
+    // finished/settled：正常结论；failed：master 侧失败原因结论；unfinished：followups 侧
+    // 缺 PR 降级 / Turn failed 用完上限的「需人工介入」——四类都已投递，都落账本防重投。
+    if (["finished", "settled", "failed", "unfinished"].includes(p.phase)) {
       book.markNotified(p.taskId, p.fingerprint, { phase: p.phase, chars: String(p.finalText ?? "").length })
       book.markIdle(p.taskId, { fingerprint: p.fingerprint })
     }
