@@ -61,6 +61,15 @@ test("openWorkSession：reviewer 角色、自定义会话名", async () => {
   assert.equal(opened[0].name, "foreman-审查-自定义")
 })
 
+test("openWorkSession：researcher 调研角色，会话名前缀 foreman-调研", async () => {
+  const { ctx, repoDir, taskFile, opened } = fixture()
+  const r = await openWorkSession(ctx, { role: "researcher", issue: "o/r#18", repo: repoDir, taskFile })
+  assert.equal(r.ok, true)
+  assert.match(r.name, /^foreman-调研-o-r-18-\d{4}$/)
+  assert.match(r.promptFile, /agents[\\/]researcher\.md$/)
+  assert.match(opened[0].prompt, /researcher\.md/)
+})
+
 test("openWorkSession：参数校验（role/repo/task-file）", async () => {
   const { ctx, repoDir, taskFile } = fixture()
   await assert.rejects(() => openWorkSession(ctx, { role: "boss", repo: repoDir, taskFile }), /role 只支持/)

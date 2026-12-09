@@ -18,6 +18,7 @@ const FILES = {
 const AGENT_PROMPT_FILES = {
   coder: "agents/coder.md",
   reviewer: "agents/reviewer.md",
+  researcher: "agents/researcher.md",
 }
 
 export const BUILTIN_PROMPT_LANES = Object.keys(FILES)

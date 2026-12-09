@@ -12,18 +12,20 @@ import { runtimeEnvSection } from "../prompts.mjs"
 function agentProtocol() {
   const coder = builtinAgentPromptPath("coder")
   const reviewer = builtinAgentPromptPath("reviewer")
+  const researcher = builtinAgentPromptPath("researcher")
   return [
-    "## 子智能体分配协议（编码/审查全部经由 foreman 工作会话完成）",
+    "## 子智能体分配协议（编码/审查/调研全部经由 foreman 工作会话完成）",
     "",
-    "编码与审查一律在 foreman 开的独立工作会话里进行：yolo 权限开工顺滑、工作目录随会话就位、收工结论自动回投你的收件箱，你在本会话专注编排与汇总：",
+    "你只编排不执行：编码、审查与调研一律在 foreman 开的独立工作会话里进行——yolo 权限开工顺滑、工作目录随会话就位、收工结论自动回投你的收件箱，你在本会话专注分诊、派单、汇总与回话：",
     "",
-    "1. 任务包先写成文件（绝对路径）：工单键与链接、正文与验收标准、涉及工程及基线——含各工程 worktree 绝对路径与工作分支、补充约束；审查会话的则给 PR 列表与测试报告。",
+    "1. 任务包先写成文件（绝对路径）：工单键与链接、正文与验收标准、涉及工程及基线——含各工程 worktree 绝对路径与工作分支、补充约束；审查会话的则给 PR 列表与测试报告；调研会话的写清要回答的问题、线索（工单/PR/图片等素材的文件路径）与详略要求。",
     `2. 开编码会话：\`foreman session open --role coder --issue <owner/repo>#<单号> --repo <worktree 绝对路径> --task-file <任务包绝对路径>\`（coder 岗位提示词：${coder}，foreman 自动装配，工作目录就是 --repo）。`,
     `3. 开审查会话：同上把 --role 换成 reviewer（reviewer 岗位提示词：${reviewer}）。`,
-    "4. 会话收工时 foreman 自动把【工作会话状态变化】连同最终回复原文投进你的收件箱；等待结论期间优先响应新任务与用户消息。",
-    "5. 修复循环：审查有阻断时，把审查 JSON 原文用 `foreman steer <会话名> --text \"<审查意见>\"` 续给原编码会话逐项修复；修完再开新的审查会话复审。",
-    "6. 同一工单全程复用同一条编码会话（用 steer 续说保持上下文），结论链路完整可追溯。",
-    "7. 会话清单与实时状态看 `foreman tasks --json`；open/steer 返回 blocked 说明目标会话正被占用或等待，按报错指引解除后重发即可。",
+    `4. 开调研会话：同上把 --role 换成 researcher（researcher 岗位提示词：${researcher}，只读调研不改码；结论收工自动回投）。`,
+    "5. 会话收工时 foreman 自动把【工作会话状态变化】连同最终回复原文投进你的收件箱；等待结论期间优先响应新任务与用户消息。",
+    "6. 修复循环：审查有阻断时，把审查 JSON 原文用 `foreman steer <会话名> --text \"<审查意见>\"` 续给原编码会话逐项修复；修完再开新的审查会话复审。",
+    "7. 同一工单全程复用同一条编码会话（用 steer 续说保持上下文），结论链路完整可追溯。",
+    "8. 会话清单与实时状态看 `foreman tasks --json`；open/steer 返回 blocked 说明目标会话正被占用或等待，按报错指引解除后重发即可。",
   ].join("\n")
 }
 

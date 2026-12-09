@@ -604,7 +604,7 @@ export function cleanableIssues(book) {
 // 「首条消息分两段：读提示词 + 任务包」的契约），router 不用把大任务包塞进命令行。
 export async function openWorkSession(ctx, req = {}) {
   const role = String(req.role ?? "coder").trim()
-  if (!["coder", "reviewer"].includes(role)) throw new Error("role 只支持 coder|reviewer")
+  if (!["coder", "reviewer", "researcher"].includes(role)) throw new Error("role 只支持 coder|reviewer|researcher")
   const issueKey = String(req.issue ?? "").trim()
   const repoDir = expandHome(String(req.repo ?? "").trim())
   const taskFile = expandHome(String(req.taskFile ?? "").trim())
@@ -619,7 +619,7 @@ export async function openWorkSession(ctx, req = {}) {
   const promptFile = builtinPromptPath(role)
   const taskPackage = fs.readFileSync(taskFile, "utf8").trim()
   if (!taskPackage) throw new Error(`任务包文件是空的：${taskFile}`)
-  const verb = role === "coder" ? "编码" : "审查"
+  const verb = role === "coder" ? "编码" : role === "reviewer" ? "审查" : "调研"
   const slug = (issueKey || `${role}-${Date.now()}`).replace(/[^\w.-]+/g, "-")
   const pad = (n) => String(n).padStart(2, "0")
   const at = new Date()

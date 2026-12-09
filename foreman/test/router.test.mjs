@@ -82,6 +82,10 @@ test("router agent首轮新建，后续巡检复用同一条会话", async () =>
     // 子智能体分配协议：foreman session open 开工作会话（正面表述，弃 CreateSession），收工自动通知
     assert.match(f.opened[0].prompt, /## 子智能体分配协议/)
     assert.doesNotMatch(f.opened[0].prompt, /CreateSession/)
+    // 只编排不亲自执行：耗时任务（含调研）一律派独立工作会话，决策单不再「自行调研」
+    assert.match(f.opened[0].prompt, /只编排，不亲自执行/)
+    assert.match(f.opened[0].prompt, /researcher/)
+    assert.doesNotMatch(f.opened[0].prompt, /自行调研/)
     assert.match(f.opened[0].prompt, /一律在 foreman 开的独立工作会话/)
     assert.match(f.opened[0].prompt, /foreman session open --role coder.*agents[/\\]coder\.md/)
     assert.match(f.opened[0].prompt, /--role 换成 reviewer.*agents[/\\]reviewer\.md/)
