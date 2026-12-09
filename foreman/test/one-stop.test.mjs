@@ -17,6 +17,9 @@ function mkCfg(dir, repoDir) {
     stateFile: path.join(dir, "state.json"),
     worktreeDir: path.join(dir, "worktrees"),
     agent: "noop",
+    // 测试夹具禁用 herdr：不关的话 ws add 会用真 herdr 在临时目录里建工作区，
+    // tmpdir 删了但 herdr 工作区留着（线上积了 300 个 demo/fix-issue-* 孤儿，2026-12-09）。
+    herdr: { bin: "herdr", enabled: false },
     repos: [{ repo: "yyzl/demo", name: "demo", dir: repoDir, base: "main" }],
     service: { http: { port: 0, portFile: path.join(dir, "service.port"), db: path.join(dir, "console.db") }, pidFile: path.join(dir, "foreman.pid"), logFile: path.join(dir, "service.log") },
   }
@@ -104,10 +107,11 @@ test("ws add 自起步：账本没建档时回查 tracker 建 planned，建工�
     assert.equal(out.ok, true)
     assert.equal(out.branch, "fix/issue-7")
     assert.ok(fs.existsSync(path.join(out.worktree, ".git")), "worktree 已建")
-    // 账本：planned + workspaces + branchRef
+    // 账本：planned + workspaces + branchRef；backend=git 证明走的是 git 兜底，没碰真 herdr
     const book = JSON.parse(fs.readFileSync(cfg.stateFile, "utf8")).issues["yyzl/demo#7"]
     assert.equal(book.state, "planned")
     assert.equal(book.workspaces.length, 1)
+    assert.equal(book.workspaces[0].backend, "git")
     assert.equal(book.branchRef.branch, "fix/issue-7")
     // tracker：editIssue 写了 ref，viewIssue 至少两次（建档 + 读 ref）
     assert.ok(calls.some((c) => c[0] === "editIssue" && c[3].ref === "fix/issue-7"))
