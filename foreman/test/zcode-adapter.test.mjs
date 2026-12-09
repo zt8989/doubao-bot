@@ -274,6 +274,11 @@ test("herdr agent 消失（TUI 退出）：续说报 agent_gone，不再把消�
     assert.match(entry.error ?? "", /agent.*没了|TUI 进程退了|空 shell|没有 agent/)
     // 后续续说：#submit 前置校验直接拦（不把 prompt 敲进 shell）
     await assert.rejects(adapter.driver.send("会掉线的会话", "你是谁"), /agent.*没了|TUI|空 shell|agent_gone|没有 agent/)
+    // queue/notify/steer 排队前同步验活：不再「排队假成功、后台静默失败」
+    // （2026-12-09 飞书 router 无回复事故：queue 报成功刷新 lastSentAt，后台才发pane 上 TUI 已退）
+    await assert.rejects(adapter.driver.queue(out.convId, "排队消息"), /agent.*没了|TUI|空 shell|agent_gone|没有 agent/)
+    await assert.rejects(adapter.driver.notify(out.convId, "通知消息"), /agent.*没了|TUI|空 shell|agent_gone|没有 agent/)
+    await assert.rejects(adapter.driver.steer(out.convId, "续说消息"), /agent.*没了|TUI|空 shell|agent_gone|没有 agent/)
   } finally {
     cleanup()
   }

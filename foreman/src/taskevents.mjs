@@ -70,7 +70,8 @@ export function enqueueTaskUpdate(ctx, { watcher, phase, fingerprint = "", final
   return { ...outcome, ok: true, owner, text }
 }
 
-const SESSION_GONE = /侧边栏里没有任务/
+// 归属会话已消失：不在侧边栏（dws）或账本里没有条目（zcode 载体被清/切换），都觸发 router 兜底。
+const SESSION_GONE = /侧边栏里没有任务|账本里没有会话/
 
 async function routeTaskUpdate(ctx, event, { fallbackFrom = "" } = {}) {
   const text = fallbackFrom

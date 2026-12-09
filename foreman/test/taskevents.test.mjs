@@ -180,6 +180,51 @@ test("原编排不在侧边栏：task.update 兜底交 router agent，接收后�
   }
 })
 
+test("zcode 账本里没有会话：同样兜底交 router，不再无限重试", async () => {
+  const { dir, cfg, book, inbox } = setup()
+  try {
+    book.data.router = { convId: "conv-router", name: "router" }
+    book.data.inspector = book.data.router
+    book.record("router", { convId: "conv-router", name: "router", kind: "router" })
+    book.save()
+    const queued = []
+    const ctx = {
+      cfg,
+      book,
+      inbox,
+      state: {},
+      session: {
+        queue: async (target, text) => {
+          if (target === "conv-orch") throw new Error(`zcode 账本里没有会话：${target}（可能从没派过，或账本被清了）`)
+          queued.push({ target, text })
+        },
+        openNew: async () => { throw new Error("已有 router，不应新建") },
+      },
+    }
+    const event = {
+      id: "task-fallback-zcode",
+      text: "【Foreman · 工作会话状态变化】\n最终回复原文：\n旧载体最终回复",
+      payload: {
+        taskId: "conv-worker",
+        taskName: "worker",
+        owner: "conv-orch",
+        phase: "finished",
+        fingerprint: "final-zcode-gone",
+        finalText: "旧载体最终回复",
+      },
+    }
+    const result = await deliverTaskUpdate(ctx, event)
+    assert.equal(result.ok, true)
+    assert.equal(result.fallback, true)
+    assert.equal(result.target, "conv-router")
+    assert.match(queued[0].text, /任务更新路由兜底/)
+    assert.match(queued[0].text, /旧载体最终回复/)
+  } finally {
+    inbox.db.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("其他 queue 异常不兜底路由，保留原错误并重试", async () => {
   const { dir, cfg, book, inbox } = setup()
   try {

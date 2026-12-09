@@ -158,10 +158,11 @@ export async function routerOnce(ctx, { now = new Date(), force = false, notice 
     const at = now.toISOString()
     const failed = new Book(ctx.cfg.stateFile)
     const previous = routerRecord(failed)
-    // 目标会话已不存在（载体切换/会话被清）时立刻清掉死绑定：下一轮重试直接新建，
+    // 目标会话已不存在（载体切换/会话被清/TUI 退出）时立刻清掉死绑定：下一轮重试直接新建，
     // 不用干等 recreateAfterHours 的 24h stale——2026-11-23 切 zcode 载体时实测踩过。
     const targetMissing =
       e?.code === "session_missing" ||
+      e?.code === "agent_gone" ||
       /侧边栏里没有任务|没找到这个会话|账本里没有会话/.test(String(e?.message ?? ""))
     saveRouterRecord(failed, {
       ...previous,

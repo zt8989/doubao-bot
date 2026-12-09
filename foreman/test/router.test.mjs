@@ -196,6 +196,29 @@ test("投递失败不刷新成功时间，满24小时才重建路由会话", asy
   }
 })
 
+test("载体报 agent_gone（TUI 退了）：router 死绑定立即清掉重建，不等 24h stale", async () => {
+  const f = fixture()
+  try {
+    await routerOnce(f, { now: new Date("2026-11-19T00:00:00Z") })
+    f.session.queue = async () => {
+      const e = new Error("会话的 herdr pane 上已经没有 agent（TUI 进程退了，pane 剩个空 shell）")
+      e.code = "agent_gone"
+      throw e
+    }
+
+    const failed = await routerOnce(f, { now: new Date("2026-11-19T00:10:00Z") })
+    assert.equal(failed.ok, false)
+    assert.equal(new Book(f.cfg.stateFile).data.router.convId, "", "死绑定立刻清掉")
+
+    const recreated = await routerOnce(f, { now: new Date("2026-11-19T00:11:00Z") })
+    assert.equal(recreated.action, "created")
+    assert.equal(f.opened.length, 2)
+    assert.equal(new Book(f.cfg.stateFile).data.router.convId, "router-2")
+  } finally {
+    fs.rmSync(f.dir, { recursive: true, force: true })
+  }
+})
+
 test("inspect RPC：直接调用 router agent 并返回执行结果", async () => {
   const f = fixture()
   try {

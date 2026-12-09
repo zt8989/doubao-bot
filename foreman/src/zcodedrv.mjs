@@ -434,18 +434,22 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     return String(r.stdout ?? "")
   }
 
-  // 提交 prompt：pane run = 原子「粘贴文本 + 回车」。超长转临时文件让 agent 自己读。
-  async #submit(entry, prompt) {
-    // 投递前先确认 pane 上还有注册的 agent：TUI 退出后 pane 剩个空 shell，pane run 会把
-    // prompt 当 shell 命令敲进去（2026-11-26 飞书无回复事故的根因）。agent_gone 直接抛。
+  // 投递前验活（#submit 与 #resumeBackground 共用）：pane 上没有注册的 agent = TUI 进程退了
+  // （2026-11-26 飞书无回复事故的根因），blocked = zcode 卡在权限确认/子会话审批等待，pane run
+  // 的输入会被静默吞掉（2026-11-27 实测）。两种都同步抛给调用方：宁可让 router/worker 拿到
+  // 明确失败走重试或重建，也不能「投递成功」地假成功。
+  async #assertDeliverable(entry) {
+    if (!entry.paneId) throw new ZcodeError(`会话 ${entry.name} 还没拿到 herdr pane（可能首轮还没建好），稍后再发`, { code: "zcode_error" })
     const reg = await this.#agentState(entry.paneId)
     if (!reg.status && !reg.seq) throw new ZcodeError(HERDR_ERRORS.agent_gone, { code: "agent_gone" })
-    // blocked = zcode 卡在阻塞态（权限确认/子会话审批等待），pane run 的输入会被静默吞掉
-    // （2026-11-27 实测：router 等 #18/#20 审批时 blocked，三条消息投递报「成功」但转录里根本
-    // 没有）。拒投让 Inbox 走重试（日志可见），直到阻塞解除或会话被轮换。
     if (reg.status === "blocked") {
       throw new ZcodeError(`${HERDR_ERRORS.agent_blocked}（pane ${entry.paneId} agent_status=blocked）`, { code: "agent_blocked" })
     }
+  }
+
+  // 提交 prompt：pane run = 原子「粘贴文本 + 回车」。超长转临时文件让 agent 自己读。
+  async #submit(entry, prompt) {
+    await this.#assertDeliverable(entry)
     const text = String(prompt ?? "")
     let body = text
     let scratch = null
@@ -690,8 +694,13 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
 
   // notify/steer/queue：排队投进 TUI（输入框自动排队），只确认「派出去了」。
   // 同步先标 running——派单返回的那一刻 watch 就能看到在跑。
-  #resumeBackground(target, text, label) {
+  async #resumeBackground(target, text, label) {
     const entry = this.ledger.targetForResume(target)
+    // 排队前同步验活：agent_gone/blocked 在这里就抛，调用方拿到明确失败
+    // （该重试重试、该重建重建），不再「排队成功、后台静默失败」地假成功——
+    // 2026-12-09 飞书 router 无回复事故的根因：queue 报成功刷新 lastSentAt，
+    // 后台才发现 pane 上 TUI 已退，24h stale 重建永远不触发。
+    await this.#assertDeliverable(entry)
     this.log(`zcode ${label} ${entry.name}（herdr 排队后台续跑）`)
     this.markRunning(entry)
     this.queued.add(entry.key)
