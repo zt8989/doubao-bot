@@ -70,6 +70,17 @@ test("openWorkSession：researcher 调研角色，会话名前缀 foreman-调研
   assert.match(opened[0].prompt, /researcher\.md/)
 })
 
+test("openWorkSession：acceptance 验收角色，--cwd 指 sit 主仓目录", async () => {
+  const { ctx, dir, taskFile, opened } = fixture()
+  const mainCheckout = path.join(dir, "main-checkout")
+  fs.mkdirSync(mainCheckout)
+  const r = await openWorkSession(ctx, { role: "acceptance", cwd: mainCheckout, taskFile })
+  assert.equal(r.ok, true)
+  assert.match(r.name, /^foreman-验收-acceptance-\d+-\d+$/)
+  assert.match(r.promptFile, /agents[\\/]acceptance\.md$/)
+  assert.equal(opened[0].repo, mainCheckout)
+})
+
 test("openWorkSession：--cwd 普通目录开 reviewer（不要求 worktree，目录不是 git 仓也行）", async () => {
   const { ctx, dir, taskFile, opened } = fixture()
   const plainDir = path.join(dir, "plain-checkout")

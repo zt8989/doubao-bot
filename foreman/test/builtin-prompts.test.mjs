@@ -5,7 +5,7 @@ import path from "node:path"
 import { builtinAgentPromptPath, builtinPrompt } from "../src/builtin-prompts.mjs"
 
 test("builtinAgentPromptPath：返回存在的岗位提示词绝对路径；未知名字报错", () => {
-  for (const name of ["coder", "reviewer", "researcher"]) {
+  for (const name of ["coder", "reviewer", "researcher", "acceptance"]) {
     const p = builtinAgentPromptPath(name)
     assert.ok(path.isAbsolute(p), p)
     assert.ok(fs.existsSync(p), `文件应存在：${p}`)
@@ -21,6 +21,16 @@ test("builtinAgentPromptPath：返回存在的岗位提示词绝对路径；未�
   assert.match(researcher, /只读/)
   assert.match(researcher, /证据/)
   assert.doesNotMatch(researcher, /foreman pr open|foreman ws add/, "调研岗不得承担编码动作")
+  // acceptance：唯一允许跑全量的岗位，串行口径 + 失败归位三选一
+  const acceptance = fs.readFileSync(builtinAgentPromptPath("acceptance"), "utf8")
+  assert.match(acceptance, /串行/)
+  assert.match(acceptance, /全量/)
+  assert.match(acceptance, /追加评论|新建工单/)
+  assert.doesNotMatch(acceptance, /foreman ws add/, "验收岗不改码不开工作区")
+  // coder：全量一律禁止，不再保留「任务包要求可跑」的口子
+  const coderText = fs.readFileSync(builtinAgentPromptPath("coder"), "utf8")
+  assert.match(coderText, /全量测试一律禁止/)
+  assert.doesNotMatch(coderText, /任务包明确要求时才跑/)
   assert.throws(() => builtinAgentPromptPath("nope"), /未知的智能体提示词/)
 })
 
@@ -34,6 +44,10 @@ test("builtinPrompt：router 提示词含 foreman 工作会话分配口径（与
   assert.match(prompt, /只编排，不亲自执行/)
   assert.match(prompt, /researcher/)
   assert.doesNotMatch(prompt, /自行调研/)
+  // 验收：sit 合并后派 acceptance 串行跑全量，全绿才 clean 关单
+  assert.match(prompt, /--role acceptance/)
+  assert.match(prompt, /串行/)
+  assert.match(prompt, /验收全绿才能 `foreman clean`/)
 })
 
 test("builtinPrompt：router 决策单口径——先派调研会话再判去向", () => {

@@ -58,11 +58,11 @@ const HELP = `foreman — 接单编排 + 常驻服务
   foreman issue comment <N> --repo R --body <正文>
   foreman issue close <N> --repo R
   foreman run   [--once] [--dry-run] [--repo <名字|owner/name>] [-c <配置>]    # 扫描可接工单，逐条投 router
-  foreman session open --role coder|reviewer|researcher --issue <owner/repo>#<单号>
+  foreman session open --role coder|reviewer|researcher|acceptance --issue <owner/repo>#<单号>
                     --repo <worktree绝对路径> | --cwd <普通目录绝对路径>
                     --task-file <任务包绝对路径>
                     # foreman 开独立编码/审查工作会话（yolo 不卡审批）；收工自动通知路由智能体
-                    # --cwd 给 reviewer/researcher 只读场景用：直接指现成目录，不必建 worktree
+                    # --cwd 给 reviewer/researcher/acceptance 场景用：直接指现成目录，不必建 worktree
   foreman steer <会话名|convId> --text <续说内容>
                     # 把审查意见等续说给既有工作会话（修复循环用），输入排队立即返回
   foreman orch show                    看每条编排会话绑了哪些工作会话、最近 steer 了什么
@@ -689,7 +689,7 @@ async function cmdDoctor(pos, flags) {
 async function cmdSession(pos, flags) {
   const cfg = loadConfig(flags.config)
   const action = String(pos[0] ?? "open")
-  if (action !== "open") throw new Error("用法：foreman session open --role coder|reviewer|researcher --issue <owner/repo>#<单号> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径>")
+  if (action !== "open") throw new Error("用法：foreman session open --role coder|reviewer|researcher|acceptance --issue <owner/repo>#<单号> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径>")
   const r = await callRaw(await resolvePort(cfg), {
     id: "cli", cmd: "session open",
     role: strFlag(flags.role) || "coder",

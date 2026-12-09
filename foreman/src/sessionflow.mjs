@@ -604,12 +604,12 @@ export function cleanableIssues(book) {
 // 「首条消息分两段：读提示词 + 任务包」的契约），router 不用把大任务包塞进命令行。
 export async function openWorkSession(ctx, req = {}) {
   const role = String(req.role ?? "coder").trim()
-  if (!["coder", "reviewer", "researcher"].includes(role)) throw new Error("role 只支持 coder|reviewer|researcher")
+  if (!["coder", "reviewer", "researcher", "acceptance"].includes(role)) throw new Error("role 只支持 coder|reviewer|researcher|acceptance")
   const issueKey = String(req.issue ?? "").trim()
   const repoFlag = expandHome(String(req.repo ?? "").trim())
   const cwdFlag = expandHome(String(req.cwd ?? "").trim())
   const taskFile = expandHome(String(req.taskFile ?? "").trim())
-  if (repoFlag && cwdFlag) throw new Error("--repo 与 --cwd 二选一：worktree 用 --repo，普通目录（reviewer/researcher 只读场景）用 --cwd")
+  if (repoFlag && cwdFlag) throw new Error("--repo 与 --cwd 二选一：worktree 用 --repo，普通目录（reviewer/researcher/acceptance 用现成目录）用 --cwd")
   const repoDir = cwdFlag || repoFlag
   if (issueKey && !/^[^\s#]+#\d+$/.test(issueKey)) throw new Error(`issue 要是 owner/repo#单号 形态：${issueKey}`)
   if (!repoDir || !fs.existsSync(repoDir)) throw new Error("--repo/--cwd 要是存在的目录：" + (repoDir || "（缺）"))
@@ -622,7 +622,7 @@ export async function openWorkSession(ctx, req = {}) {
   const promptFile = builtinPromptPath(role)
   const taskPackage = fs.readFileSync(taskFile, "utf8").trim()
   if (!taskPackage) throw new Error(`任务包文件是空的：${taskFile}`)
-  const verb = role === "coder" ? "编码" : role === "reviewer" ? "审查" : "调研"
+  const verb = role === "coder" ? "编码" : role === "reviewer" ? "审查" : role === "acceptance" ? "验收" : "调研"
   const slug = (issueKey || `${role}-${Date.now()}`).replace(/[^\w.-]+/g, "-")
   const pad = (n) => String(n).padStart(2, "0")
   const at = new Date()
