@@ -118,6 +118,43 @@ test("openWorkSession：参数校验（role/repo/task-file）", async () => {
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile: empty }), /任务包文件是空的/)
 })
 
+test("openWorkSession：acceptance 串行守卫——已有验收在跑拒开并报排队（#22 内建化）", async () => {
+  const { ctx, dir, taskFile } = fixture()
+  const mainCheckout = path.join(dir, "main-checkout")
+  fs.mkdirSync(mainCheckout)
+  // 预置一条在跑的验收 watch
+  new Book(ctx.cfg.stateFile).setWatch({ target: "conv-acc-1", name: "foreman-验收-acceptance-x", issueKey: null, repo: "", number: null, notifyTo: "", parent: "" })
+  ctx.session.runningMap = async () => ({ "conv-acc-1": { running: true, title: "x", active: false } })
+  await assert.rejects(
+    () => openWorkSession(ctx, { role: "acceptance", cwd: mainCheckout, taskFile }),
+    /已有验收会话在跑/,
+  )
+  // 它收工（不再 running）后就能开下一个
+  ctx.session.runningMap = async () => ({})
+  const r = await openWorkSession(ctx, { role: "acceptance", cwd: mainCheckout, taskFile })
+  assert.equal(r.ok, true)
+})
+
+test("session archive：命令面接 chat.archive，router 现役拒绝原样透传（#19）", async () => {
+  const { ctx } = fixture()
+  const archived = []
+  ctx.chat = {
+    archive: async ({ target, name }) => {
+      if (target === "router-live") throw new Error("Router 当前会话不允许归档；要换新会话用 /clear，轮换后旧会话才能归档")
+      archived.push({ target, name })
+      return { ok: true, archived: target }
+    },
+  }
+  const bad = await handleRequest(ctx, { id: "cli", cmd: "session archive", target: "" })
+  assert.equal(bad.ok, false)
+  const r = await handleRequest(ctx, { id: "cli", cmd: "session archive", target: "foreman-验收-x" })
+  assert.equal(r.ok, true)
+  assert.deepEqual(archived, [{ target: "foreman-验收-x", name: "foreman-验收-x" }])
+  const refused = await handleRequest(ctx, { id: "cli", cmd: "session archive", target: "router-live" })
+  assert.equal(refused.ok, false)
+  assert.match(refused.message, /不允许归档/)
+})
+
 test("session steer：显式续说清掉上一轮 idle，续说轮的收工才会重新投递（2026-12-09 验收事故）", async () => {
   const { ctx, dir, taskFile } = fixture()
   const mainCheckout = path.join(dir, "main-checkout")

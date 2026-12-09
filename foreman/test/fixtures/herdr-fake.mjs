@@ -146,10 +146,15 @@ try {
       // stale 模式模拟「插件漏报收工」：内部轮次早已结束，屏幕看起来就是 idle，无 spinner。
       // busyScreen 模拟 2026-12-09 验收假收工事故形态：无 braille spinner、页脚常驻，
       // 只有计时表盘（26 分钟时表盘已走到 🕆）和 thinking 指示能证明在跑。
+      // birthScreen 模拟同日 researcher-1030 事故：刚起 0 tokens 的出生画面（长得和 idle 一样，
+      // 但首条 prompt 还没跑出结果，绝不能判收工）。
       if (p.status === "working" && process.env.HERDR_FAKE_STALE_WORKING !== "1") {
         lines.push(process.env.HERDR_FAKE_BUSY_SCREEN === "1"
           ? "◇ Thinking · active\n thinking… ── [ 🕕 26m 30s ]"
           : "⠋ 处理中… [ 🕐 0m 1s ]")
+      }
+      if (process.env.HERDR_FAKE_BIRTH_SCREEN === "1") {
+        lines.push("◈ fake/glm ─ ◉ yolo ─ ⚡ high ─ ctx 100% left ─ session 0 tokens")
       }
       console.log(lines.slice(-Number(rest.at(-1) ?? 12)).join("\n"))
     }

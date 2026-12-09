@@ -7,6 +7,8 @@ import { spawn } from "node:child_process"
 import { expandHome, parseArgs, sleep, truthy } from "../src/util.mjs"
 
 const strFlag = (v) => (v === undefined || v === null || v === true || v === false ? "" : String(v))
+// 优雅关闭的强退上限：close() 挂死时强制 exit 1，launchd（KeepAlive 非零拉起）据此自愈。
+const SERVE_CLOSE_FORCE_EXIT_MS = 8000
 import { loadConfig } from "../src/config.mjs"
 import { Book } from "../src/book.mjs"
 import { DwsDriver } from "../src/dwsdrv.mjs"
@@ -222,7 +224,15 @@ async function cmdServe(pos, flags) {
     if (stopping) return
     stopping = true
     log(`收到 ${sig}，关闭服务`)
+    // 优雅关闭挂死保险（2026-12-09 实测：feishu WS/调度器不退时 close() 永不返回，
+    // 进程僵在半关闭态占着资源，launchd KeepAlive 只认非 0 退出——这里强退 1 正好触发拉起）。
+    const force = setTimeout(() => {
+      log(`优雅关闭超时（${Math.round(SERVE_CLOSE_FORCE_EXIT_MS / 1000)}s），强制退出（exit 1）`)
+      process.exit(1)
+    }, SERVE_CLOSE_FORCE_EXIT_MS)
+    force.unref?.()
     try { await close() } catch {}
+    clearTimeout(force)
     process.exit(0)
   }
   process.on("SIGTERM", () => onSig("SIGTERM"))
@@ -689,7 +699,15 @@ async function cmdDoctor(pos, flags) {
 async function cmdSession(pos, flags) {
   const cfg = loadConfig(flags.config)
   const action = String(pos[0] ?? "open")
-  if (action !== "open") throw new Error("用法：foreman session open --role coder|reviewer|researcher|acceptance --issue <owner/repo>#<单号> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径>")
+  // foreman session archive <会话名|convId>：归档一条工作/监听会话（router 现役会话拒绝，走 /clear 轮换）。
+  if (action === "archive") {
+    const target = String(pos[1] ?? strFlag(flags.target) ?? "").trim()
+    if (!target) throw new Error("用法：foreman session archive <会话名|convId>")
+    const r = await callRaw(await resolvePort(cfg), { id: "cli", cmd: "session archive", target }, 120000)
+    if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
+    return out({ ok: true, ...r })
+  }
+  if (action !== "open") throw new Error("用法：foreman session open --role coder|reviewer|researcher|acceptance --issue <owner/repo>#<单号> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径>\n       foreman session archive <会话名|convId>")
   const r = await callRaw(await resolvePort(cfg), {
     id: "cli", cmd: "session open",
     role: strFlag(flags.role) || "coder",
@@ -698,6 +716,7 @@ async function cmdSession(pos, flags) {
     cwd: strFlag(flags.cwd),
     taskFile: strFlag(flags["task-file"]),
     name: strFlag(flags.name),
+    cleanEnv: truthy(flags["clean-env"]),
   }, 120000)
   if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
   return out({ ok: true, ...r })
@@ -768,7 +787,7 @@ async function cmdSend(pos, flags) {
   const cfg = loadConfig(flags.config)
   const type = strFlag(flags.type).toLowerCase()
   if (!["mail", "lark", "feishu"].includes(type)) throw new Error("用法：foreman send --type mail|lark|feishu …")
-  const r = await callRaw(await resolvePort(cfg), {
+  const rpc = async () => callRaw(await resolvePort(cfg), {
     id: "cli", cmd: "send", type,
     to: strFlag(flags.to), subject: strFlag(flags.subject), body: strFlag(flags.body),
     sessionId: strFlag(flags["session-id"]) || String(process.env.MCP_VM_CONVERSATION_ID ?? "").trim(),
@@ -776,6 +795,25 @@ async function cmdSend(pos, flags) {
     text: strFlag(flags.text), markdown: strFlag(flags.markdown),
     dedupeKey: strFlag(flags["dedupe-key"]),
   }, 60000)
+  // 入箱前的传输层失败自动补试两次（#24：当天 3 次首发失败都要人工重敲）。
+  // 只重试「没连上/没入箱」类错误——超时不重试（请求可能已入箱，重发会靠 dedupeKey 才不重复）。
+  let r = null
+  let lastErr = null
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      r = await rpc()
+      lastErr = null
+      break
+    } catch (e) {
+      lastErr = e
+      if (/connect|ECONNREFUSED|portFile|服务没|没在跑|not running/i.test(String(e?.message ?? e)) && attempt < 2) {
+        await sleep(1500)
+        continue
+      }
+      throw e
+    }
+  }
+  if (lastErr && !r) throw lastErr
   if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
   return out({ ok: true, ...r })
 }

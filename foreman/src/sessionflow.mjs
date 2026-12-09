@@ -629,12 +629,24 @@ export async function openWorkSession(ctx, req = {}) {
   const stamp = `${pad(at.getHours())}${pad(at.getMinutes())}`
   const name = String(req.name ?? "").trim() || `foreman-${verb}-${slug}-${stamp}`
 
+  // 验收串行守卫（2026-12-09 规矩内建化，此前只靠路由自觉）：全量测试同一时刻只跑一个。
+  // 已有验收会话在跑（名字 foreman-验收- 前缀 + 载体侧 running）就拒开并报排队位，
+  // 它收工的 task.update 会到路由，届时再派下一个——顺序仍由路由维护，foreman 只守闸。
+  if (role === "acceptance" && typeof session.runningMap === "function") {
+    const running = await session.runningMap().catch(() => ({}))
+    const liveAcceptance = (new Book(ctx.cfg.stateFile).watch ?? []).filter((w) => String(w?.name ?? "").startsWith("foreman-验收-") && running?.[String(w?.target ?? "")]?.running)
+    if (liveAcceptance.length) {
+      const first = liveAcceptance[0]
+      throw new Error(`已有验收会话在跑：${first.name}（${first.target}）。验收全量同一时刻只跑一个，本次排队第 ${liveAcceptance.length}；等它收工的 task.update 到了再派。`)
+    }
+  }
+
   const prompt = [
     `先完整阅读你的提示词文件 ${promptFile}，严格遵照执行。`,
     `任务包：\n\n${taskPackage}`,
   ].join("\n\n")
 
-  const out = await session.openNew({ name, prompt, noWait: true, repo: repoDir })
+  const out = await session.openNew({ name, prompt, noWait: true, repo: repoDir, cleanEnv: req.cleanEnv === true })
   const convId = String(out?.convId ?? "").trim()
   if (!convId) throw new Error("工作会话已开但没有 convId")
 

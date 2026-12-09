@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import crypto from "node:crypto"
+import { execFile } from "node:child_process"
 import { nowIso, sleep, inWorkHours } from "./util.mjs"
 import { Book } from "./book.mjs"
 import { deliverPrompt, noticeSessionName, issueBranch, runtimeEnvSection } from "./prompts.mjs"
@@ -85,10 +86,12 @@ export function fingerprintOf(status = {}) {
   return crypto.createHash("sha1").update(`${chars}|${head}|${tail}`).digest("hex").slice(0, 12)
 }
 
-// phaseOf：streaming 真=running；finished 真=finished；都假但有字有 status 串=settled；其余（含还没开始）=pending。
+// phaseOf：streaming 真=running；finished 真=finished（但载体标 error 的轮次算 failed——
+// Turn failed 不许装成正常收工，路由要能一眼看出这一轮失败了并决定续跑）；都假但有字有 status 串=settled；其余（含还没开始）=pending。
 export function phaseOf(status) {
   if (!status || typeof status !== "object") return "unknown"
   if (status.streaming) return "running"
+  if (String(status.status ?? "") === "error") return "failed"
   if (status.finished) return "finished"
   const chars = Number(status.chars ?? 0)
   const st = String(status.status ?? "")
@@ -96,9 +99,9 @@ export function phaseOf(status) {
   return "pending"
 }
 
-// judgePoll：跑完 + 指纹相对上次已处理的指纹变化，才走一次 notify 节点（当前只落痕）。
-// 传了 maxAttempts 时，同一指纹发失败（账本里记了 attempts）允许再重试，用完次数就停；
-// 不传则保持老口径（同指纹一律不发）。
+// judgePoll：跑完（含 Turn failed——失败也要让编排知道）+ 指纹相对上次已处理的指纹变化，
+// 才走一次 notify 节点。传了 maxAttempts 时，同一指纹发失败（账本里记了 attempts）允许再重试，
+// 用完次数就停；不传则保持老口径（同指纹一律不发）。
 export function judgePoll(prev, status, { maxAttempts = Infinity } = {}) {
   const phase = phaseOf(status)
   const fingerprint = status && Object.keys(status).length ? fingerprintOf(status) : ""
@@ -107,7 +110,7 @@ export function judgePoll(prev, status, { maxAttempts = Infinity } = {}) {
   const sameFp = fingerprint !== "" && fingerprint === prevFp
   const retryLeft = attempts > 0 && attempts < Number(maxAttempts)
   const shouldNotify =
-    (phase === "finished" || phase === "settled") &&
+    (phase === "finished" || phase === "settled" || phase === "failed") &&
     fingerprint !== "" &&
     (!sameFp || retryLeft)
   return { phase, fingerprint, shouldNotify }
@@ -727,6 +730,32 @@ async function assignIssueToMe(ctx, { repo, issue, key = "", log = () => {} }) {
   }
 }
 
+// 端口被上一代本服务僵死进程占着时的自愈：只认 pidFile 登记的 pid，且 ps 命令行对得上
+// foreman serve 才动手（绝不碰陌生进程）。杀完等它退干净，返回是否清了路。
+async function killStaleServeInstance(paths, log) {
+  let pid = 0
+  try {
+    pid = Number(JSON.parse(fs.readFileSync(paths.pidFile, "utf8"))?.pid ?? 0)
+  } catch {}
+  if (!pid || pid === process.pid) return false
+  let cmdline = ""
+  try {
+    cmdline = await new Promise((resolve, reject) => {
+      execFile("ps", ["-p", String(pid), "-o", "command="], { timeout: 3000 }, (e, stdout) => (e ? reject(e) : resolve(String(stdout ?? "").trim())))
+    })
+  } catch {
+    return false
+  }
+  if (!/foreman(\.mjs)?[^\n]*serve/.test(cmdline)) return false
+  log(`端口 ${paths.port} 被上一代本服务占着（pid=${pid}，疑似僵死）：SIGKILL 后重试`)
+  try { process.kill(pid, "SIGKILL") } catch {}
+  for (let i = 0; i < 20; i++) {
+    await sleep(250)
+    try { process.kill(pid, 0) } catch { return true }
+  }
+  return false
+}
+
 // 派单请求：账本记 handed（占槽，容量纪律照旧），事件投 router，由它作为唯一编排者接手。
 // 不建任何编排/工作会话——router 消费事件后在会话内用内部 sub agent 完成编码与审查。
 async function routeIssueToRouter(ctx, { repoCfg, issue, via = "hand", confirm = false }) {
@@ -1055,26 +1084,39 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
 
   // 监听地址全部来自配置：host 不是回环时，控制台用 token 挡住外部来源。
   const consoleToken = consoleTokenFor(paths)
+  const startConsole = () => startConsoleHttp({
+    store: consoleStore,
+    ctx,
+    dir: consoleDir,
+    host: paths.host,
+    port: paths.port,
+    token: consoleToken,
+    log,
+    onRpc: (req) => handleRequest(ctx, req),
+  })
   let consoleHttp
   try {
-    consoleHttp = await startConsoleHttp({
-      store: consoleStore,
-      ctx,
-      dir: consoleDir,
-      host: paths.host,
-      port: paths.port,
-      token: consoleToken,
-      log,
-      onRpc: (req) => handleRequest(ctx, req),
-    })
+    consoleHttp = await startConsole()
   } catch (e) {
-    consoleStore.close()
-    if (e.code === "EADDRINUSE") {
-      throw Object.assign(new Error(`端口 ${paths.port} 被别的进程占用（不是本服务，ping 不通）`), {
-        code: "port-in-use",
-      })
+    // 端口被占：若占着的是 pidFile 登记的上一代本服务（僵死/U 态，2026-12-09 事故现场），
+    // 强杀后自愈重试一次；陌生进程占用照旧报错等人工。
+    if (e.code === "EADDRINUSE" && (await killStaleServeInstance(paths, log))) {
+      try {
+        consoleHttp = await startConsole()
+      } catch (e2) {
+        consoleStore.close()
+        if (e2.code === "EADDRINUSE") {
+          throw Object.assign(new Error(`端口 ${paths.port} 被别的进程占用（不是本服务，ping 不通）`), { code: "port-in-use" })
+        }
+        throw e2
+      }
+    } else {
+      consoleStore.close()
+      if (e.code === "EADDRINUSE") {
+        throw Object.assign(new Error(`端口 ${paths.port} 被别的进程占用（不是本服务，ping 不通）`), { code: "port-in-use" })
+      }
+      throw e
     }
-    throw e
   }
 
   const port = consoleHttp.port
@@ -1834,17 +1876,17 @@ export async function pollOnce(ctx) {
       rec.lastPhase = decision.phase
       rec.lastFingerprint = decision.fingerprint
       rec.lastPollAt = nowIso()
-      if (decision.phase === "finished" || decision.phase === "settled") out.settled++
+      if (decision.phase === "finished" || decision.phase === "settled" || decision.phase === "failed") out.settled++
       if (!decision.shouldNotify) {
         // status 说还在跑（侧边栏那一下是慢半拍）就别落 idle，下一轮再看。
         if (decision.phase !== "running") {
           // resume 先清 idle，侧边栏和 status 却可能还没进入新一轮；此时读到的旧指纹
           // 不能再次落 idle，否则真正的新 RESULT 会被上面的 idle 分支永久跳过。
-          const waitingForResumedResult = decision.phase === "finished"
+          const waitingForResumedResult = (decision.phase === "finished" || decision.phase === "failed")
             && Boolean(prev.wokeAt) && prev.fingerprint === decision.fingerprint
           // 同一指纹重试到上限还没送达：明确记一条日志再休眠，免得以后查不到「为什么没回」。
           const attempts = Number(prev.attempts ?? 0)
-          const gaveUp = decision.phase === "finished"
+          const gaveUp = (decision.phase === "finished" || decision.phase === "failed")
             && prev.fingerprint === decision.fingerprint
             && attempts >= notifyMaxAttempts(cfg)
           if (gaveUp) log(`放弃通知 ${w.target}：同一结论已尝试 ${attempts} 次仍未送达（${prev.lastError || "无错误信息"}）`)
@@ -1855,13 +1897,18 @@ export async function pollOnce(ctx) {
 
       // 跑完且指纹变了：只读取最终回复并写持久 Inbox。不得在这里解析 RESULT、
       // 推进工单业务状态、push/开 PR 或直接给编排发消息；这些决定统一交给所属编排。
-      let finalText = ""
-      try {
-        const info = await session.info(w.target)
-        finalText = String(info?.lastReply ?? "").trim()
-      } catch (e) {
-        state.dwsErrors++
-        log(`载体 info ${w.target} 失败：${e.message}`)
+      // Turn failed 的「结论」就是失败原因本身，不再去抓 lastReply（error 条目里它是空的）。
+      let finalText = decision.phase === "failed"
+        ? `这一轮失败：${String(status?.error ?? "").trim() || "载体未给出失败原因"}`
+        : ""
+      if (!finalText) {
+        try {
+          const info = await session.info(w.target)
+          finalText = String(info?.lastReply ?? "").trim()
+        } catch (e) {
+          state.dwsErrors++
+          log(`载体 info ${w.target} 失败：${e.message}`)
+        }
       }
 
       if (ctx.engine?.paused?.("notify")) {
@@ -2691,6 +2738,19 @@ export async function handleRequest(ctx, req) {  const id = req?.id
       return ok(await openWorkSession(ctx, req))
     } catch (e) {
       return fail(e.code || "session-open-failed", e.message)
+    }
+  }
+
+  // router 编排专用：归档一条工作/监听会话（名字别名优先解析；router 现役会话拒绝，走 /clear 轮换）。
+  // 无工单绑定的 finished 会话此前只能手工 close herdr workspace（2026-12-09 路由痛点 #19）。
+  if (cmd === "session archive") {
+    const target = String(req?.target ?? "").trim()
+    if (!target) return fail("bad_request", "session archive 需要 target（会话名或 convId）")
+    if (typeof ctx.chat?.archive !== "function") return fail("no-session-adapter", "当前载体不支持归档")
+    try {
+      return ok(await ctx.chat.archive({ target, name: target }))
+    } catch (e) {
+      return fail(e.code || "session-archive-failed", e.message)
     }
   }
 

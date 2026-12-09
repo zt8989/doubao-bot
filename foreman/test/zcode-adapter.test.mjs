@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { ZcodeSessionAdapter } from "../src/workflow/adapters/zcode.mjs"
 import { makeSessionAdapter, assertSessionAdapter } from "../src/workflow/adapters/session.mjs"
-import { resolveZcodeCommand, resolveHerdrCommand, resolveZcodeRuntimeCjs } from "../src/zcodedrv.mjs"
+import { resolveZcodeCommand, resolveHerdrCommand, resolveZcodeRuntimeCjs, ZcodeLedger } from "../src/zcodedrv.mjs"
 import { loadConfig } from "../src/config.mjs"
 
 const HERDR_FAKE = path.join(import.meta.dirname, "fixtures", "herdr-fake.mjs")
@@ -23,7 +23,7 @@ function tmpConfig(obj) {
 }
 
 // herdr 载体的适配器：假 herdr CLI + 假 runtime，状态隔离到临时目录。
-function makeHerdrAdapter({ logs, workMs, block, goneMs, busyScreen, zcodeMode, fallbackDir } = {}) {
+function makeHerdrAdapter({ logs, workMs, block, goneMs, busyScreen, birthScreen, zcodeMode, fallbackDir } = {}) {
   const dir = tmpDir()
   const got = logs ?? []
   const stateFile = path.join(dir, "herdr-fake-state.json")
@@ -36,6 +36,8 @@ function makeHerdrAdapter({ logs, workMs, block, goneMs, busyScreen, zcodeMode, 
   else delete process.env.HERDR_FAKE_GONE_MS
   if (busyScreen) process.env.HERDR_FAKE_BUSY_SCREEN = "1"
   else delete process.env.HERDR_FAKE_BUSY_SCREEN
+  if (birthScreen) process.env.HERDR_FAKE_BIRTH_SCREEN = "1"
+  else delete process.env.HERDR_FAKE_BIRTH_SCREEN
   // 插件检查走 ZCODE_CLI_SETTINGS_FILE：伪造一个挂了 herdr-zcode 的 setting.json
   const pluginDir = path.join(dir, "fake-plugin")
   fs.mkdirSync(path.join(pluginDir, ".zcode-plugin"), { recursive: true })
@@ -58,6 +60,7 @@ function makeHerdrAdapter({ logs, workMs, block, goneMs, busyScreen, zcodeMode, 
     delete process.env.HERDR_FAKE_BLOCK
     delete process.env.HERDR_FAKE_GONE_MS
     delete process.env.HERDR_FAKE_BUSY_SCREEN
+    delete process.env.HERDR_FAKE_BIRTH_SCREEN
     if (prevSettings === undefined) delete process.env.ZCODE_CLI_SETTINGS_FILE
     else process.env.ZCODE_CLI_SETTINGS_FILE = prevSettings
   }
@@ -353,6 +356,21 @@ test("herdr 忙碌屏幕兜底不误判：表盘+thinking 的在跑画面不许�
   }
 })
 
+test("herdr 出生画面兜底不误判：0 tokens 出生画面不许判收工（2026-12-09 researcher-1030 双跑事故）", async () => {
+  // 插件漏报（stale working）+ 屏幕只有 idle 页脚带 session 0 tokens：
+  // 旧判定看页脚就判收工，把出生画面当最终回复投出去；新判定必须继续等真轮次。
+  const { adapter, cleanup } = makeHerdrAdapter({ workMs: 60000, birthScreen: true })
+  try {
+    process.env.HERDR_FAKE_STALE_WORKING = "1"
+    const out = await adapter.deliver({ name: "出生会话", prompt: "首句" })
+    await new Promise((r) => setTimeout(r, 4500))
+    assert.equal(adapter.driver.resolve(out.convId)?.status, "running", "出生画面两个轮次内不许判收工")
+  } finally {
+    delete process.env.HERDR_FAKE_STALE_WORKING
+    cleanup()
+  }
+})
+
 test("herdr cwd 口径：deliver 带 repo 用 repo，不带落兜底目录（绝不进程 cwd）", async () => {
   const { adapter, dir, cleanup } = makeHerdrAdapter({ workMs: 200 })
   try {
@@ -447,6 +465,21 @@ test("herdr 未知目标与旧账本条目：报缺失；无 paneId 的旧条目
   }
 })
 
+test("账本 targetForResume：旧 convId/伪 id 自动改跟同名最新一代（轮换 -1→-2 不再打在死 pane 上）", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-zledger-"))
+  try {
+    const led = new ZcodeLedger(path.join(dir, "zcode-sessions.json"), () => {})
+    led.put({ key: "zcode-会话A-1", name: "会话A", convId: "wA:p1", status: "done", updatedAt: 1000 })
+    led.put({ key: "zcode-会话A-2", name: "会话A", convId: "wA2:p1", status: "done", updatedAt: 2000 })
+    led.put({ key: "zcode-会话B-1", name: "会话B", convId: "wB:p1", status: "done", updatedAt: 500 })
+    assert.equal(led.targetForResume("wA:p1").key, "zcode-会话A-2", "旧 convId 解析改跟最新一代")
+    assert.equal(led.targetForResume("会话A").key, "zcode-会话A-2", "名字解析也取最新")
+    assert.equal(led.targetForResume("wB:p1").key, "zcode-会话B-1", "无同名的照旧")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("配置：agent 只认 noop/dws/zcode，默认 noop，写错兜底 noop；zcode 段默认齐", () => {
   assert.equal(loadConfig(tmpConfig({ repos: [{ repo: "a/b", dir: "/tmp", base: "sit" }] })).agent, "noop")
   assert.equal(loadConfig(tmpConfig({ agent: "zcode" })).agent, "zcode")
@@ -454,5 +487,5 @@ test("配置：agent 只认 noop/dws/zcode，默认 noop，写错兜底 noop；z
   assert.equal(loadConfig(tmpConfig({ agent: "noop" })).agent, "noop")
   assert.equal(loadConfig(tmpConfig({ agent: "豆包" })).agent, "noop")
   const cfg = loadConfig(tmpConfig({ agent: "zcode" }))
-  assert.deepEqual(cfg.zcode, { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "" })
+  assert.deepEqual(cfg.zcode, { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", cleanEnv: false })
 })

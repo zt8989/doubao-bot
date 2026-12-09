@@ -618,6 +618,9 @@ export function loadConfig(explicit, env = process.env) {
   cfg.zcode.mode = zMode
   // 兜底工作目录：支持 ~；留空由 zcode 驱动用自己的无项目目录常量。
   cfg.zcode.fallbackDir = expandHome(String(cfg.zcode?.fallbackDir ?? "").trim())
+  // env -i 白名单起 TUI（#21）：掐断 herdr server 继承的用户 shell profile 变量
+  // （AGENTSCOPE_MYSQL_URL 指真实 SIT 库、WINAI_FILE_* 等）。默认关，开了全局生效。
+  cfg.zcode.cleanEnv = cfg.zcode?.cleanEnv === true
 
   // 产品分组：每个产品 = 一套 repos + 自己的 promptFile / projectDir（留空回落顶层 deliver）。
   // cfg.repos 一律摊平成产品仓库的并集，后续捞单/PR 扫描不用区分来源。

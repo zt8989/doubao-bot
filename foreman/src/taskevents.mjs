@@ -30,6 +30,8 @@ export function taskUpdateText({ watcher = {}, phase = "", owner = "", finalText
   ]
   if (["finished", "settled"].includes(phase)) {
     lines.push("", "最终回复原文：", String(finalText ?? "").trim() || "（会话没有可读取的最终回复）")
+  } else if (phase === "failed") {
+    lines.push("", "失败原因：", String(finalText ?? "").trim() || "（载体未给出失败原因）", "", "请结合任务包决定：steer 原会话续跑一次，或重派；不要默认任务已完成。")
   }
   return lines.join("\n")
 }
@@ -120,7 +122,7 @@ export async function deliverTaskUpdate(ctx, event) {
       book.markSteer(deliveredTarget, { kind: `task:${p.phase || "update"}`, chars: String(event.text ?? "").length })
     }
     book.markTaskObserved(p.taskId, p.phase, { fingerprint: p.fingerprint })
-    if (["finished", "settled"].includes(p.phase)) {
+    if (["finished", "settled", "failed"].includes(p.phase)) {
       book.markNotified(p.taskId, p.fingerprint, { phase: p.phase, chars: String(p.finalText ?? "").length })
       book.markIdle(p.taskId, { fingerprint: p.fingerprint })
     }

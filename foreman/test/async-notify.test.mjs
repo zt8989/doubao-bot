@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { runRound } from "../src/orchestrator.mjs"
-import { startServer, pingOnce, fingerprintOf, judgePoll } from "../src/service.mjs"
+import { startServer, pingOnce, fingerprintOf, judgePoll, phaseOf } from "../src/service.mjs"
 import { Book } from "../src/book.mjs"
 
 function tmpDir() {
@@ -105,6 +105,17 @@ test("runRound：派单改投 router（routeIssue），不开会话、不登记 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("phaseOf/judgePoll：Turn failed（status error）判 failed 且必须通知编排，不再装成正常收工", () => {
+  const failedStatus = { name: "x", streaming: false, finished: true, chars: 0, head: "", tail: "", status: "error", error: "herdr 这一轮后台跟丢" }
+  assert.equal(phaseOf(failedStatus), "failed")
+  const out = judgePoll({}, failedStatus, { maxAttempts: 2 })
+  assert.equal(out.phase, "failed")
+  assert.equal(out.shouldNotify, true, "失败也要投给编排，路由据此决定续跑")
+  // 正常收工不受影响；running 照旧不通知
+  assert.equal(phaseOf({ streaming: false, finished: true, chars: 5, head: "a", tail: "b", status: "finished" }), "finished")
+  assert.equal(judgePoll({}, failedStatus).phase, "failed", "不传 maxAttempts 也保持 failed 口径")
 })
 
 test("runRound：routeIssue 抛错记为 failed，不炸整轮", async () => {

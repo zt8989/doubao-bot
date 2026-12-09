@@ -168,14 +168,31 @@ export class ZcodeLedger {
   // 续说兜底：账本里没有但长得像 zcode 会话 id（sess_*）的，就地建档继续用。
   targetForResume(target) {
     const entry = this.resolve(target)
-    if (entry) return entry
-    const t = String(target ?? "").trim()
-    if (/^sess_/.test(t)) {
-      const made = { key: t, name: t, sessionId: t, convId: t, cwd: "", status: "done", lastReply: "", updatedAt: Date.now() }
-      this.put(made)
-      return made
+    if (!entry) {
+      const t = String(target ?? "").trim()
+      if (/^sess_/.test(t)) {
+        const made = { key: t, name: t, sessionId: t, convId: t, cwd: "", status: "done", lastReply: "", updatedAt: Date.now() }
+        this.put(made)
+        return made
+      }
+      throw new ZcodeError(`zcode 账本里没有会话：${target}（可能从没派过，或账本被清了）`, { code: "session_missing", target: t })
     }
-    throw new ZcodeError(`zcode 账本里没有会话：${target}（可能从没派过，或账本被清了）`, { code: "session_missing", target: t })
+    // 会话轮换（-1→-2）后旧 convId/伪 id 的别名还指着旧条目：按名字改跟最新一代，
+    // 调用方拿缓存的旧 convId steer/queue 不再打在死 pane 上（2026-12-09 路由痛点：猜后缀必失败）。
+    const newest = this.newestByName(entry.name)
+    return newest && newest.key !== entry.key ? newest : entry
+  }
+
+  // 同名条目里 updatedAt 最新的那代（名字跨轮换稳定，convId/伪 id 每代都变）。
+  newestByName(name) {
+    const t = String(name ?? "").trim()
+    if (!t) return null
+    let best = null
+    for (const e of Object.values(this.data.sessions)) {
+      if (String(e?.name ?? "") !== t) continue
+      if (!best || Number(e?.updatedAt ?? 0) > Number(best.updatedAt ?? 0)) best = e
+    }
+    return best
   }
 
   entry(target) {
@@ -261,6 +278,7 @@ class ZcodeDriverBase {
       head: reply.slice(0, 200),
       tail: reply.slice(-200),
       status: running ? "running" : entry.status === "error" ? "error" : "finished",
+      error: String(entry.error ?? ""),
       reply: { finished: !running },
     }
   }
@@ -311,6 +329,10 @@ const POLL_MS = 2000
 const WORKING_SCREEN_RE = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]|processing model response|esc to interrupt|[\u{1F550}-\u{1F567}]|Thinking · active|waiting for the next model step|Steering current turn/u
 // TUI 空闲页脚签名（与 #waitReady 的主屏签名同源）。
 const IDLE_FOOTER_RE = /◈ .+ ─ ◉ /
+// 出生画面：刚起还没跑出任何 token（footer 带 session 0 tokens）。它长得和 idle 一模一样，
+// 但不是收工——首条 prompt 还没跑出结果，判收工会把出生画面当最终回复投出去
+//（2026-12-09 researcher-1030 事故：路由误判死亡重派，两个调研会话双跑互踩）。
+const BIRTH_SCREEN_RE = /session 0 tokens/
 
 const HERDR_ERRORS = {
   bin_missing: "找不到 herdr 可执行文件（可配 herdr.bin；brew install herdr）",
@@ -322,13 +344,15 @@ const HERDR_ERRORS = {
 }
 
 export class ZcodeHerdrDriver extends ZcodeDriverBase {
-  constructor({ bin = "", herdrBin = "", tuiBin = "", ledger, mode = "yolo", fallbackDir = "", log = () => {} } = {}) {
+  constructor({ bin = "", herdrBin = "", tuiBin = "", ledger, mode = "yolo", fallbackDir = "", cleanEnv = false, log = () => {} } = {}) {
     super({ ledger, log })
     this.herdr = resolveHerdrCommand(herdrBin)
     this.zcode = resolveZcodeCommand(bin)
     this.runtime = resolveZcodeRuntimeCjs(tuiBin, this.zcode)
     // 权限模式拼进 TUI 启动命令（--mode 是「本次启动生效」旗标，不动 zcode 全局设置）。
     this.mode = String(mode ?? "").trim() || "yolo"
+    // env -i 白名单起 TUI（配置 zcode.cleanEnv=true 全局生效；单会话可用 openNew 的 cleanEnv 覆盖）。
+    this.cleanEnv = cleanEnv === true
     // 没带 repo 的会话落这个目录（无项目目录）。绝不兜底进程自己的 cwd——foreman 服务
     // 跑在哪个仓库，新会话就被拖进哪个仓库（2026-11-26 win-ai-stack 工单跑到 doubao-bot 的根因）。
     this.fallbackDir = String(fallbackDir ?? "").trim() || NO_PROJECT_DIR
@@ -392,9 +416,21 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
 
   // pane 里的启动命令：env 前缀带上 HERDR_* 与占位 session id（绕开 TUI 冷启动卡死），再接 runtime
   // 和权限模式（默认 yolo，无人值守跑满全程，不让 TUI 停下来等权限确认）。
-  #launchCommand(paneId, tuiLog = "") {
+  // cleanEnv：env -i 白名单起 TUI——只带 HOME/PATH/TERM/LANG 等必需项。herdr server 由用户
+  // shell 拉起时 pane 会整包继承 profile 环境变量（AGENTSCOPE_MYSQL_URL 指真实 SIT 库、
+  // WINAI_FILE_* 等），全量测试被污染（2026-12-09 验收「家族 B」噪声源，#21）。
+  #launchCommand(paneId, tuiLog = "", { cleanEnv = false } = {}) {
     const argv = [
       "env",
+      ...(cleanEnv
+        ? [
+            "-i",
+            `HOME=${shQuote(os.homedir())}`,
+            "PATH=/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "TERM=xterm-256color",
+            "LANG=en_US.UTF-8",
+          ]
+        : []),
       "HERDR_ENV=1",
       `HERDR_BIN_PATH=${this.herdr.cmd}`,
       `HERDR_PANE_ID=${paneId}`,
@@ -636,7 +672,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
           // 但屏幕页脚已是 idle 且没有任何 spinner/计时迹象——连续两个轮次都如此就按收工处理，
           // 不干等插件的状态上报。
           const screen = await this.#readPane(entry.paneId, 120).catch(() => "")
-          const screenIdle = Boolean(screen) && IDLE_FOOTER_RE.test(screen) && !WORKING_SCREEN_RE.test(screen)
+          const screenIdle = Boolean(screen) && IDLE_FOOTER_RE.test(screen) && !WORKING_SCREEN_RE.test(screen) && !BIRTH_SCREEN_RE.test(screen)
           const streak = screenIdle ? (this.idleStreak.get(entry.key) ?? 0) + 1 : 0
           this.idleStreak.set(entry.key, streak)
           if (screenIdle && streak >= 2) {
@@ -672,14 +708,20 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       if (st === "idle" || st === "done") {
         try {
           const text = await this.#readPane(entry.paneId, 120)
-          this.ledger.adoptSessionId(entry, await this.#latestSessionId(entry, Date.now()))
-          this.ledger.recordTurn(entry, { reply: text.trim().slice(-4000) })
-          this.log(`zcode ${entry.name} 孤儿对账：pane 已收工，读屏落账（${text.trim().length} 字）`)
+          // 出生画面（0 tokens）不是收工结论：首条 prompt 还没跑出来，重新跟上后台轮
+          if (BIRTH_SCREEN_RE.test(text)) {
+            this.log(`zcode ${entry.name} 孤儿对账：出生画面（0 tokens）不算收工，重新跟上后台轮`)
+          } else {
+            this.ledger.adoptSessionId(entry, await this.#latestSessionId(entry, Date.now()))
+            this.ledger.recordTurn(entry, { reply: text.trim().slice(-4000) })
+            this.log(`zcode ${entry.name} 孤儿对账：pane 已收工，读屏落账（${text.trim().length} 字）`)
+            continue
+          }
         } catch (e) {
           this.ledger.recordTurn(entry, { status: "error", error: `孤儿对账读屏失败：${e.message}` })
           this.log(`zcode ${entry.name} 孤儿对账读屏失败：${e.message}`)
+          continue
         }
-        continue
       }
       // 还在跑/blocked：重新跟上（watchTurn 自己处理 blocked/超时收尾）。
       this.log(`zcode ${entry.name} 孤儿对账：重新跟上后台轮（pane ${st || "unknown"}）`)
@@ -692,7 +734,8 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   }
 
   // 新会话公共段：建 workspace → 起运行时 → 等主屏 → 注册 agent。返回账本条目。
-  async #provision({ name, repo = "" }) {
+  // cleanEnv（#21）：env -i 白名单起 TUI，掐断 herdr server 从用户 shell 继承的 profile 变量。
+  async #provision({ name, repo = "", cleanEnv = false }) {
     // cwd 口径：repo 显式给 > 配置兜底目录 > 无项目目录常量；目录不存在就建（herdr create 需要真实路径）。
     const cwd = String(repo ?? "").trim() || this.fallbackDir || NO_PROJECT_DIR
     fs.mkdirSync(cwd, { recursive: true })
@@ -700,20 +743,20 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     const { workspaceId, paneId } = this.#handles(parsed)
     if (!paneId) throw new ZcodeError(`herdr workspace create 没返回 pane id：${JSON.stringify(parsed).slice(-300)}`)
     this.tuiLog = path.join(path.dirname(this.ledger.file || "state.json"), `tui-${paneId.replace(/[^A-Za-z0-9]/g, "_")}.log`)
-    await this.#h(["pane", "run", paneId, this.#launchCommand(paneId, this.tuiLog)], { lenient: true, timeout: 60000 })
+    await this.#h(["pane", "run", paneId, this.#launchCommand(paneId, this.tuiLog, { cleanEnv: cleanEnv || this.cleanEnv === true })], { lenient: true, timeout: 60000 })
     // 顺序不能反：先等 TUI 主屏，再注册 agent（注册后才能开始 agent get 轮询，见 #waitReady 注释）。
     await this.#waitReady(paneId)
     await this.#registerAgent(paneId)
     return { workspaceId, paneId, cwd }
   }
 
-  async open({ name, repo = "", prompt }) {
+  async open({ name, repo = "", prompt, cleanEnv = false }) {
     const key = String(name ?? "").trim() || `zcode-open-${++this.seq}`
     this.log(`zcode open ${key}（herdr，阻塞跑首轮）`)
     const entry = { key, name: key, sessionId: "", convId: "", paneId: "", workspaceId: "", cwd: String(repo ?? ""), status: "running", lastReply: "", updatedAt: Date.now() }
     return enqueueChain(this.chains, key, async () => {
       try {
-        const prov = await this.#provision({ name: key, repo })
+        const prov = await this.#provision({ name: key, repo, cleanEnv })
         Object.assign(entry, prov, { convId: prov.paneId })
         this.ledger.put(entry)
         await this.#turnBlocking({ entry, prompt })
@@ -726,9 +769,9 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     })
   }
 
-  async openNew({ name, prompt, noWait = true, repo = "" }) {
+  async openNew({ name, prompt, noWait = true, repo = "", cleanEnv = false }) {
     const key = String(name ?? "").trim() || `zcode-new-${++this.seq}`
-    if (!noWait) return this.open({ name: key, prompt, repo })
+    if (!noWait) return this.open({ name: key, prompt, repo, cleanEnv })
     const slug = key.replace(/\s+/g, "-").slice(0, 60)
     const pseudo = `zcode-${slug}-${++this.seq}`
     this.log(`zcode open ${key}（herdr 后台跑首轮，伪 id ${pseudo}）`)
@@ -738,7 +781,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     // 新会话没有前轮要排队：直接开工，保证 deliver 返回时 status 立刻可见 running。
     enqueueChain(this.chains, pseudo, async () => {
       try {
-        const prov = await this.#provision({ name: key, repo })
+        const prov = await this.#provision({ name: key, repo, cleanEnv })
         Object.assign(entry, prov, { convId: prov.paneId })
         this.ledger.put(entry)
         await this.#turnBackground({ entry, prompt })
