@@ -772,6 +772,46 @@ async function cmdTaskReport(pos, flags) {
   return out({ ok: true, ...r })
 }
 
+// foreman build run：目录级构建互斥（2026-12-09 清单 #11）——同一 checkout 里多会话并发
+// 构建/全量会互踩（mvn 清 target/classes，跑了一半的全量作废）。长构建/测试用本命令包壳：
+// 拿到目录锁才开跑，退出（含 Ctrl-C/失败）自动释放；持锁者死掉由等锁者自动接管。
+// 用法：foreman build run --cwd <目录> --cmd "mvn test" [--wait-minutes 90] [--session <会话名>]
+async function cmdBuild(pos, flags) {
+  const action = String(pos[0] ?? "run")
+  if (action !== "run") throw new Error("用法：foreman build run --cwd <目录> --cmd \"<构建/测试命令>\" [--wait-minutes 90] [--session <会话名>]")
+  const dir = expandHome(strFlag(flags.cwd) || process.cwd())
+  if (!fs.existsSync(dir)) throw new Error(`--cwd 要是存在的目录：${dir}`)
+  const cmd = strFlag(flags.cmd)
+  if (!cmd) throw new Error('用法：foreman build run --cwd <目录> --cmd "mvn test"')
+  const waitRaw = strFlag(flags["wait-minutes"])
+  const waitMinutes = waitRaw === "" || Number.isNaN(Number(waitRaw)) ? 90 : Number(waitRaw)
+  const holder = {
+    pid: process.pid,
+    session: strFlag(flags.session) || String(process.env.HERDR_PANE_ID ?? "").trim() || "",
+    cmd,
+  }
+  const { acquireWithWait, release, holderLine } = await import("../src/buildlock.mjs")
+  let acquired = null
+  const onSig = () => {
+    if (acquired) release(dir, holder)
+    process.exit(130)
+  }
+  process.on("SIGINT", onSig)
+  process.on("SIGTERM", onSig)
+  try {
+    acquired = await acquireWithWait(dir, holder, {
+      waitMs: Math.max(0, waitMinutes) * 60000,
+      onWait: (h) => process.stderr.write(`⏳ 等目录构建锁：${dir} 当前持有者 ${holderLine(h)}\n`),
+    })
+    process.stderr.write(`🔒 已持目录构建锁：${dir}\n`)
+    const child = spawn(cmd, { cwd: dir, stdio: "inherit", shell: true })
+    const code = await new Promise((resolve) => child.on("exit", (c, sig) => resolve(c ?? (sig ? 128 + 15 : 1))))
+    return out({ ok: code === 0, code })
+  } finally {
+    if (acquired) release(dir, holder)
+  }
+}
+
 async function cmdHand(pos, flags) {
   const ref = String(pos[0] ?? flags.issue ?? "").trim()
   if (!ref) throw new Error("用法：foreman hand <owner/name>#<单号> [--confirm]")
@@ -938,6 +978,8 @@ async function main() {
       return cmdSteer(pos, flags)
     case "hand":
       return cmdHand(pos, flags)
+    case "build":
+      return cmdBuild(pos, flags)
     case "task":
       return cmdTaskReport(pos, flags)
     case "route":
