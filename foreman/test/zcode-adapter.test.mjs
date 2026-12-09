@@ -184,6 +184,34 @@ test("herdr 续说与 steer：同一 pane、seq 推进、排队后台语义不�
   }
 })
 
+test("herdr 孤儿对账：重启后 running 条目重新接管——已收工当场落账", async () => {
+  const { adapter, cleanup, dir } = makeHerdrAdapter({ workMs: 400 })
+  try {
+    const out = await adapter.deliver({ name: "孤儿会话", prompt: "首句" })
+    await adapter.driver.waitFinished(out.convId, { timeoutMs: 20000, pollMs: 300 })
+    assert.equal(adapter.driver.resolve(out.convId).status, "done")
+
+    // 模拟重启孤儿：账本条目被手改回 running（上一进程的 poller 已随进程消失）
+    const entry = adapter.driver.resolve(out.convId)
+    entry.status = "running"
+    adapter.driver.ledger.put(entry)
+
+    // 新进程：同账本同 fake 状态的新驱动实例，pollers 为空
+    const cfgB = { stateFile: path.join(dir, "state.json"), agent: "zcode", zcode: { bin: `node ${RUNTIME_FAKE}`, ledger: path.join(dir, "zcode-sessions.json"), fallbackDir: path.join(dir, "no-project") }, herdr: { bin: `node ${HERDR_FAKE}`, enabled: true } }
+    const b = new ZcodeSessionAdapter({ cfg: cfgB, log: () => {} })
+    assert.equal(b.driver.resolve(out.convId).status, "running")
+
+    // fake 的轮次早已到点（workMs 400）：agent get 时已翻转 idle → 对账当场读屏落账
+    const r = await b.driver.reconcileOrphans()
+    assert.equal(r.reconciled, 1)
+    const healed = b.driver.resolve(out.convId)
+    assert.equal(healed.status, "done")
+    assert.match(healed.lastReply, /reply\(首句\)/)
+  } finally {
+    cleanup()
+  }
+})
+
 test("herdr deliver noWait：伪 id 立刻返回，跑完回填，runningMap 反映 running", async () => {
   const { adapter, cleanup } = makeHerdrAdapter({ workMs: 2500 })
   try {

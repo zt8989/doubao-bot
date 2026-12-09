@@ -576,8 +576,13 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       this.log(`zcode ${entry.name} 后台轮提交失败：${e.message}`)
       return
     }
+    await this.#watchTurn(entry, { startedAt, prompt })
+  }
+
+  // 后台轮观察循环：盯到插件报 idle/done 读屏落账；agent_gone/blocked/超时立刻收尾。
+  // 提交与观察分离：服务重启孤儿（上一进程的 poller 已死）用 reconcileOrphans 重新挂上它。
+  async #watchTurn(entry, { startedAt = Date.now(), prompt = "" } = {}) {
     await new Promise((resolveBg) => {
-      const started = Date.now()
       const finish = (error = "") => {
         this.#cleanupScratch(entry)
         this.pollers.delete(entry.key)
@@ -610,7 +615,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
           finish()
         } else if (st === "blocked") {
           finish(HERDR_ERRORS.agent_blocked)
-        } else if (Date.now() - started > TURN_TIMEOUT_MS) {
+        } else if (Date.now() - startedAt > TURN_TIMEOUT_MS) {
           // 与阻塞轮同一个超时口径；pane 还在跑的话活儿不会丢，只是这轮不再跟。
           finish(`zcode 这一轮后台跟丢（超 ${Math.round(TURN_TIMEOUT_MS / 60000)} 分钟，pane 可还在跑，去 herdr 看）`)
         } else {
@@ -621,6 +626,44 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       }
       tick()
     })
+  }
+
+  // 服务重启孤儿对账：上一进程留下的 running 条目没有 poller 跟着——账本永远停在
+  // running、lastReply 永远空，pollOnce 判不了收工、判了也没有结论可投（2026-12-09
+  // 审查会话事故：重启杀 poller，审查干完了却永远通知不出去）。启动时对这类条目重新挂观察：
+  // pane 已 idle 的当场读屏收尾，还在跑的重新跟上到收工。
+  async reconcileOrphans() {
+    const orphan = Object.values(this.ledger.data.sessions ?? {}).filter((entry) =>
+      entry?.status === "running" && entry.paneId
+      && !this.pollers.has(entry.key) && !this.blocking.has(entry.key) && !this.queued.has(entry.key)
+    )
+    for (const entry of orphan) {
+      let st = ""
+      try {
+        ;({ status: st } = await this.#agentState(entry.paneId))
+      } catch {
+        continue
+      }
+      if (st === "idle" || st === "done") {
+        try {
+          const text = await this.#readPane(entry.paneId, 120)
+          this.ledger.adoptSessionId(entry, await this.#latestSessionId(entry, Date.now()))
+          this.ledger.recordTurn(entry, { reply: text.trim().slice(-4000) })
+          this.log(`zcode ${entry.name} 孤儿对账：pane 已收工，读屏落账（${text.trim().length} 字）`)
+        } catch (e) {
+          this.ledger.recordTurn(entry, { status: "error", error: `孤儿对账读屏失败：${e.message}` })
+          this.log(`zcode ${entry.name} 孤儿对账读屏失败：${e.message}`)
+        }
+        continue
+      }
+      // 还在跑/blocked：重新跟上（watchTurn 自己处理 blocked/超时收尾）。
+      this.log(`zcode ${entry.name} 孤儿对账：重新跟上后台轮（pane ${st || "unknown"}）`)
+      this.queued.add(entry.key)
+      enqueueChain(this.chains, entry.key, async () => {
+        await this.#watchTurn(entry, { startedAt: Date.now() })
+      }).catch((e) => this.log(`zcode ${entry.name} 孤儿对账失败：${e.message}`)).finally(() => this.queued.delete(entry.key))
+    }
+    return { reconciled: orphan.length }
   }
 
   // 新会话公共段：建 workspace → 起运行时 → 等主屏 → 注册 agent。返回账本条目。

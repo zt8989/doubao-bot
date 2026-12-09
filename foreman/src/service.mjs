@@ -941,6 +941,10 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
     log,
   })
   const ctx = { state, cfg, session: engine.session, gitea: engine.tracker, engine, log, close: null, prPoll: null, httpUrl: "", consoleStore: null }
+  // zcode 载体启动对账：上一进程留下的 running 会话重新挂观察（详见 ZcodeHerdrDriver.reconcileOrphans）。
+  if (typeof ctx.session?.driver?.reconcileOrphans === "function") {
+    ctx.session.driver.reconcileOrphans().catch((e) => log(`zcode 孤儿对账失败：${e.message}`))
+  }
   // 执行载体查看/热切换（控制台 UI 用）：写回配置文件 + 当场换 session 适配器，不用重启服务。
   // 适配器有三个引用处要一起换：engine.session、lifecycle.adapters.session、ctx.session（其余消费方
   // 都在调用时现读 ctx.session，不存在闭包捕获）。旧载体还有在跑的会话时默认拒绝——切走后旧会话
@@ -970,6 +974,9 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
     engine.session = session
     if (engine.lifecycle?.adapters) engine.lifecycle.adapters.session = session
     ctx.session = session
+    if (typeof session?.driver?.reconcileOrphans === "function") {
+      session.driver.reconcileOrphans().catch((e) => log(`zcode 孤儿对账失败：${e.message}`))
+    }
     log(`agent 载体切换：${current} → ${v}（配置写进 ${file}${running > 0 ? `；${running} 个旧会话不再被监控` : ""}）`)
     return { ok: true, agent: v, previous: current, changed: true, runningLeft: running }
   }
