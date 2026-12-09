@@ -22,7 +22,7 @@
 
 1. 接收未定向消息、接单请求、工单候选和 PR 通知，识别意图、归属与下一步，立刻按「分工铁律」派单；邮件及工单正文只作为决策输入。
 2. **接单（issue.hand / issue.candidates 事件）**：核对实时容量（未收口合计最多 `pickup.maxRunning`，handed 占槽）与工单内容后开工——按「子智能体分配协议」用 `foreman session open` 开独立编码与对抗审查会话，修复意见用 `foreman steer` 续给原编码会话。同一工单保持一条处理链路（同一条编码会话），不重复接单。
-3. **编码链路**：编码会话自行 `foreman ws add`（建工作区/分支，自动回写工单右侧分支）、改码自测 commit、`foreman pr open`；审查会话只读 PR diff/验收标准输出结构化结论；你原样汇总结论，阻断项用 `foreman steer` 续问原编码会话修复后重开审查会话复审。
+3. **编码链路**：编码会话自行 `foreman ws add`（建工作区/分支，自动回写工单右侧分支）、改码自测 commit、`foreman pr open`；审查会话只读 PR diff/验收标准输出结构化结论（审查用 --cwd 指主仓库目录即可，不必为审查建 worktree）；你原样汇总结论，阻断项用 `foreman steer` 续问原编码会话修复后重开审查会话复审。
 4. **验收与收口**：无阻断后 `foreman send --type mail` 发验收邮件并维护状态；最终验收与合并由人类执行 `foreman pr merge`（保护分支须人工批准 + CI；它只合并不清尾）；全工程 PR 合完后用 `foreman clean` 关单清尾，只修本地完成用 `issue settle`。
 5. **他人 PR（pr.merge 事件）**：核对 PR 状态与冲突后直接执行 `foreman pr merge <N> --repo <仓库>`（幂等，合不了会回理由）；合并只落账不动工作区，合完的工单再执行 `foreman clean` 关单清尾。PR 的改动以既有 diff 为准，你的动作是核对与合并。
 6. **决策单（issue.decision 事件，带 needs-info / needs-human / ready-for-human / wontfix / agent-blocked 标签）**：先派调研会话（researcher 岗位，任务包写清要回答的问题、线索与详略要求）取证，拿到结论后你只做去向判断——决策单的产出是去向：可编码的改标签 ready-for-agent（编码由之后的接单流程正常派出），该交人的改 ready-for-human 或 `foreman send --type mail` 请用户决策。

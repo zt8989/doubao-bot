@@ -606,10 +606,13 @@ export async function openWorkSession(ctx, req = {}) {
   const role = String(req.role ?? "coder").trim()
   if (!["coder", "reviewer", "researcher"].includes(role)) throw new Error("role 只支持 coder|reviewer|researcher")
   const issueKey = String(req.issue ?? "").trim()
-  const repoDir = expandHome(String(req.repo ?? "").trim())
+  const repoFlag = expandHome(String(req.repo ?? "").trim())
+  const cwdFlag = expandHome(String(req.cwd ?? "").trim())
   const taskFile = expandHome(String(req.taskFile ?? "").trim())
+  if (repoFlag && cwdFlag) throw new Error("--repo 与 --cwd 二选一：worktree 用 --repo，普通目录（reviewer/researcher 只读场景）用 --cwd")
+  const repoDir = cwdFlag || repoFlag
   if (issueKey && !/^[^\s#]+#\d+$/.test(issueKey)) throw new Error(`issue 要是 owner/repo#单号 形态：${issueKey}`)
-  if (!repoDir || !fs.existsSync(repoDir)) throw new Error(`repo 要是存在的工作区目录：${repoDir || "（缺）"}`)
+  if (!repoDir || !fs.existsSync(repoDir)) throw new Error("--repo/--cwd 要是存在的目录：" + (repoDir || "（缺）"))
   if (!taskFile || !fs.existsSync(taskFile)) throw new Error(`task-file 要是存在的任务包文件：${taskFile || "（缺）"}`)
   const { session } = ctx
   if (typeof session?.openNew !== "function") {

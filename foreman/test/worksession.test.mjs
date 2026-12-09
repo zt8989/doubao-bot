@@ -70,10 +70,33 @@ test("openWorkSession：researcher 调研角色，会话名前缀 foreman-调研
   assert.match(opened[0].prompt, /researcher\.md/)
 })
 
+test("openWorkSession：--cwd 普通目录开 reviewer（不要求 worktree，目录不是 git 仓也行）", async () => {
+  const { ctx, dir, taskFile, opened } = fixture()
+  const plainDir = path.join(dir, "plain-checkout")
+  fs.mkdirSync(plainDir)
+  const r = await openWorkSession(ctx, { role: "reviewer", cwd: plainDir, taskFile })
+  assert.equal(r.ok, true)
+  assert.match(r.name, /^foreman-审查-reviewer-\d+-\d+$/)
+  assert.equal(opened[0].repo, plainDir, "会话工作目录 = --cwd")
+  assert.equal(r.repo, plainDir)
+})
+
+test("openWorkSession：--repo 与 --cwd 互斥；--cwd 缺目录同样报错", async () => {
+  const { ctx, repoDir, taskFile, dir } = fixture()
+  await assert.rejects(
+    () => openWorkSession(ctx, { role: "reviewer", repo: repoDir, cwd: dir, taskFile }),
+    /--repo 与 --cwd 二选一/
+  )
+  await assert.rejects(
+    () => openWorkSession(ctx, { role: "reviewer", cwd: path.join(dir, "不存在"), taskFile }),
+    /--repo\/--cwd 要是存在的目录/
+  )
+})
+
 test("openWorkSession：参数校验（role/repo/task-file）", async () => {
   const { ctx, repoDir, taskFile } = fixture()
   await assert.rejects(() => openWorkSession(ctx, { role: "boss", repo: repoDir, taskFile }), /role 只支持/)
-  await assert.rejects(() => openWorkSession(ctx, { role: "coder", taskFile }), /repo 要是存在/)
+  await assert.rejects(() => openWorkSession(ctx, { role: "coder", taskFile }), /--repo\/--cwd 要是存在的目录/)
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir }), /task-file 要是存在/)
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile: path.join(repoDir, "不存在.md") }), /task-file 要是存在/)
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile, issue: "没有单号" }), /owner\/repo#单号/)
