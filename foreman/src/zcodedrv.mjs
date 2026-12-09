@@ -305,6 +305,10 @@ const READY_TIMEOUT_MS = 45000
 const STALL_TIMEOUT_MS = 20000
 const TURN_TIMEOUT_MS = 3600000
 const POLL_MS = 2000
+// 屏幕上的「正在干活」迹象：braille spinner、模型响应中、计时器、打断提示（TUI 干活时常驻 viewport）。
+const WORKING_SCREEN_RE = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]|processing model response|🕐|esc to interrupt/
+// TUI 空闲页脚签名（与 #waitReady 的主屏签名同源）。
+const IDLE_FOOTER_RE = /◈ .+ ─ ◉ /
 
 const HERDR_ERRORS = {
   bin_missing: "找不到 herdr 可执行文件（可配 herdr.bin；brew install herdr）",
@@ -329,6 +333,8 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     this.reportSeq = 0
     // 后台轮的轮询定时器：key → timer，archive 时清。
     this.pollers = new Map()
+    // 屏幕兜底判收工的连续 idle 计数：key → streak，finish/archive 时清。
+    this.idleStreak = new Map()
   }
 
   #nextSeq() {
@@ -586,11 +592,22 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       const finish = (error = "") => {
         this.#cleanupScratch(entry)
         this.pollers.delete(entry.key)
+        this.idleStreak?.delete(entry.key)
         resolveBg()
         if (error) {
           this.ledger.recordTurn(entry, { status: "error", error, prompt })
           this.log(`zcode ${entry.name} 后台轮失败：${error}`)
         }
+      }
+      const captureAndFinish = async () => {
+        try {
+          const text = await this.#readPane(entry.paneId, 120)
+          this.ledger.adoptSessionId(entry, await this.#latestSessionId(entry, startedAt, prompt))
+          this.ledger.recordTurn(entry, { reply: text.trim().slice(-4000), prompt })
+        } catch (e) {
+          this.ledger.recordTurn(entry, { status: "error", error: `这轮跑完了但读屏失败：${e.message}`, prompt })
+        }
+        finish()
       }
       const tick = async () => {
         if (!this.ledger.resolve(entry.key)) {
@@ -605,20 +622,26 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
           if (e?.code === "agent_gone") return finish(e.message)
         }
         if (st === "idle" || st === "done") {
-          try {
-            const text = await this.#readPane(entry.paneId, 120)
-            this.ledger.adoptSessionId(entry, await this.#latestSessionId(entry, startedAt, prompt))
-            this.ledger.recordTurn(entry, { reply: text.trim().slice(-4000), prompt })
-          } catch (e) {
-            this.ledger.recordTurn(entry, { status: "error", error: `这轮跑完了但读屏失败：${e.message}`, prompt })
-          }
-          finish()
+          this.idleStreak?.delete(entry.key)
+          await captureAndFinish()
         } else if (st === "blocked") {
           finish(HERDR_ERRORS.agent_blocked)
         } else if (Date.now() - startedAt > TURN_TIMEOUT_MS) {
           // 与阻塞轮同一个超时口径；pane 还在跑的话活儿不会丢，只是这轮不再跟。
           finish(`zcode 这一轮后台跟丢（超 ${Math.round(TURN_TIMEOUT_MS / 60000)} 分钟，pane 可还在跑，去 herdr 看）`)
         } else {
+          // 插件漏报收工迁移的兜底（2026-12-09 审查/调研会话假黄灯）：状态还挂着 working，
+          // 但屏幕页脚已是 idle 且没有任何 spinner/计时迹象——连续两个轮次都如此就按收工处理，
+          // 不干等插件的状态上报。
+          const screen = await this.#readPane(entry.paneId, 120).catch(() => "")
+          const screenIdle = Boolean(screen) && IDLE_FOOTER_RE.test(screen) && !WORKING_SCREEN_RE.test(screen)
+          const streak = screenIdle ? (this.idleStreak.get(entry.key) ?? 0) + 1 : 0
+          this.idleStreak.set(entry.key, streak)
+          if (screenIdle && streak >= 2) {
+            this.idleStreak.delete(entry.key)
+            await captureAndFinish()
+            return
+          }
           const t = setTimeout(tick, POLL_MS)
           t.unref?.() // 别让轮询定时器拖住进程退出
           this.pollers.set(entry.key, t)
@@ -810,6 +833,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       const timer = this.pollers.get(entry.key)
       if (timer) clearTimeout(timer)
       this.pollers.delete(entry.key)
+      this.idleStreak.delete(entry.key)
       this.ledger.remove(entry)
       this.log(`zcode archive ${entry.name}（关 herdr workspace，清账本）`)
     }

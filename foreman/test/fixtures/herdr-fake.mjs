@@ -142,6 +142,11 @@ try {
         lines.push(`› ${p.prompts[i].slice(0, 40)}`)
         if (p.replies[i]) lines.push(p.replies[i])
       }
+      // 干活的 pane 视口底部常驻 spinner（真实 TUI 形态，屏幕检测靠它区分 working/idle）；
+      // stale 模式模拟「插件漏报收工」：内部轮次早已结束，屏幕看起来就是 idle，无 spinner。
+      if (p.status === "working" && process.env.HERDR_FAKE_STALE_WORKING !== "1") {
+        lines.push("⠋ 处理中… [ 🕐 0m 1s ]")
+      }
       console.log(lines.slice(-Number(rest.at(-1) ?? 12)).join("\n"))
     }
   } else if (cmd === "pane" && rest[0] === "send-keys") {
@@ -169,8 +174,10 @@ try {
       out({ error: { code: "agent_not_found", message: "agent target not found" } })
     } else {
       completeIfDue(p)
+      // HERDR_FAKE_STALE_WORKING=1：轮次完成后 agent get 仍报 working（模拟插件漏报收工迁移）。
+      const stale = process.env.HERDR_FAKE_STALE_WORKING === "1" && p.status === "idle"
       save(state)
-      out({ id: "cli:agent:get", result: { agent: { pane_id: rest[1], agent: "zcode", agent_status: p.status, state_change_seq: p.seq, cwd: "/tmp/repo-a" } } })
+      out({ id: "cli:agent:get", result: { agent: { pane_id: rest[1], agent: "zcode", agent_status: stale ? "working" : p.status, state_change_seq: p.seq, cwd: "/tmp/repo-a" } } })
     }
   } else if (cmd === "agent" && rest[0] === "list") {
     const agents = []

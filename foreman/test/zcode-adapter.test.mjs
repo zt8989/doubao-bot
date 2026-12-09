@@ -312,6 +312,26 @@ test("herdr agent 消失（TUI 退出）：续说报 agent_gone，不再把消�
   }
 })
 
+test("herdr 假黄灯兜底：插件漏报收工时按屏幕页脚判收工", async () => {
+  const { adapter, cleanup } = makeHerdrAdapter({ workMs: 60000 })
+  try {
+    // stale 模式：轮次完成后 agent get 仍报 working（模拟插件漏报迁移），但 pane read 带 idle 页脚
+    process.env.HERDR_FAKE_STALE_WORKING = "1"
+    const out = await adapter.deliver({ name: "假黄灯会话", prompt: "首句" })
+    for (let i = 0; i < 30; i++) {
+      if (adapter.driver.resolve(out.convId)?.status === "done") break
+      await new Promise((r) => setTimeout(r, 500))
+    }
+    const entry = adapter.driver.resolve(out.convId)
+    assert.equal(entry.status, "done", "屏幕兜底应在两个轮次内判收工")
+    assert.match(entry.lastReply, /首句/)
+    assert.match(entry.lastReply, /◈/)
+  } finally {
+    delete process.env.HERDR_FAKE_STALE_WORKING
+    cleanup()
+  }
+})
+
 test("herdr cwd 口径：deliver 带 repo 用 repo，不带落兜底目录（绝不进程 cwd）", async () => {
   const { adapter, dir, cleanup } = makeHerdrAdapter({ workMs: 200 })
   try {
