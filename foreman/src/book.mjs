@@ -405,7 +405,7 @@ export class Book {
     }
     // 离开 unborn（真作答/gone/收工重判）就清出生画面告警标记，下次再出生画面还能再告警。
     // 内联删除、不走 clearDeliveryAlert：那会再 reload 一次，把上面未落盘的改动冲掉。
-    if (observedPhase !== "unborn") delete this.deliveryAlerts[`unborn:${key}`]
+    if (observedPhase !== "unborn") delete this.deliveryAlerts[this.unbornAlertKey(key)]
     this.save()
     return this.notified[key]
   }
@@ -530,6 +530,11 @@ export class Book {
   // 同一条滞留事件、同一段出生画面只告警一次；clearDeliveryAlert 见 markTaskObserved。
   get deliveryAlerts() {
     return this.data.deliveryAlerts ?? (this.data.deliveryAlerts = {})
+  }
+
+  // 出生画面超时告警的去重键：Book 是唯一拼装处，pollOnce 与 sweepDeliveryAlerts 只引用不改格式。
+  unbornAlertKey(target) {
+    return `unborn:${String(target)}`
   }
 
   markDeliveryAlert(key, info = {}) {

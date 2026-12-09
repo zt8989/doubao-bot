@@ -155,6 +155,14 @@ export function turnFailedAutoResumeMax(cfg) {
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 1
 }
 
+// turnFailedResumeGraceMs：自动 steer 后的宽限窗（默认 90 秒）。侧边栏翻 running 有延迟，
+// 窗口内读到的还是上一轮的中断文案——不能据此判「续跑仍失败」，否则刚续跑就被误报需人工介入。
+// 窗口内只等（不 park，防续跑轮在两个 poll 之间跑完同形态收尾被吞）；0 关闭宽限。
+export function turnFailedResumeGraceMs(cfg) {
+  const n = Number(cfg?.notify?.turnFailedResumeGraceSeconds ?? 90)
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) * 1000 : 90000
+}
+
 // ---- 投递口径（每次新建会话）----
 
 // deliveryMode：new = 每次新建一条会话投递；existing = 塞回已有会话（旧行为）。
@@ -1718,7 +1726,7 @@ export async function pollOnce(ctx) {
   const engine = ctx.engine ?? new WorkflowEngine({ cfg, session, tracker: gitea, log })
   if (state.polling) return { checked: 0, settled: 0, notified: 0, steered: 0, skipped: "busy" }
   state.polling = true
-  const out = { checked: 0, settled: 0, notified: 0, steered: 0 }
+  const out = { checked: 0, settled: 0, notified: 0, steered: 0, deliveryAlerts: 0 }
   try {
     const book = new Book(cfg.stateFile)
     const watchers = watchersFor(book, cfg)
@@ -1832,7 +1840,7 @@ export async function pollOnce(ctx) {
       // 假收工过滤（researcher-1030）：模型尚未作答（0 token/无 assistant 输出），「最终回复」
       // 只是任务包回显的出生画面——不是结论，投出去路由会误判死亡并重派双跑。
       // 不投递、不置 finished：落 unborn + idle 等侧边栏 running 唤醒重判；挂起超时由告警 sweep 提醒路由。
-      if (finalReplyUnborn({ info, finalText })) {
+      if (finalReplyUnborn(info)) {
         book.markTaskObserved(key, "unborn", { fingerprint: decision.fingerprint })
         book.markIdle(key, { fingerprint: decision.fingerprint })
         rec.lastPhase = "unborn"
@@ -1864,9 +1872,17 @@ export async function pollOnce(ctx) {
       }
 
       // 走到交付仍是中断形态（上限用完/续跑失败/开关关闭）：按「需人工介入」投递，附中断点摘要。
+      // 但 steer 后侧边栏翻 running 有延迟：宽限窗内读到的还是上一轮中断文案，先等一轮再看。
       let deliverPhase = decision.phase
       let turnFailedItems = []
       if (failedShape) {
+        const steeredAt = Date.parse((book.notified[key] ?? {}).autoSteer?.at ?? "")
+        if (Number.isFinite(steeredAt) && Date.now() - steeredAt < turnFailedResumeGraceMs(cfg)) {
+          rec.lastPhase = "resume-wait"
+          rec.lastPollAt = nowIso()
+          log(`Turn failed 续跑宽限 ${w.target}：续跑轮还在起步，等侧边栏 running 或新指纹再判`)
+          continue
+        }
         deliverPhase = "unfinished"
         turnFailedItems = [turnFailedMissing(finalText, steerCount)]
       }

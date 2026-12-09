@@ -38,15 +38,14 @@ const FAILED_139_INFO = { lastReply: TURN_FAILED_139, messages: [{ role: "assist
 const DONE_STATUS = { streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }
 const DONE_INFO = { lastReply: "改完了，已 commit 并 push。", messages: [{ role: "assistant", text: "改完了，已 commit 并 push。" }] }
 
-function mkCtx({ status, info, runningMap, cfgExtra = {} } = {}) {
+function mkCtx({ status, info, runningMap, notify, ...cfgExtra } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-followups-"))
   const cfg = {
     stateFile: path.join(dir, "state.json"),
-    notify: { enabled: true, session: "boss", maxAttempts: 2, events: ["done"], ...cfgExtra.notify },
+    notify: { enabled: true, session: "boss", maxAttempts: 2, events: ["done"], ...notify },
     deliver: { mode: "existing" },
     ...cfgExtra,
   }
-  delete cfg.cfgExtra
   const book = new Book(cfg.stateFile)
   book.setWatch({ target: "conv-a", name: "编码-1030", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "boss", role: "coder" })
   book.setIssue("demo/demo#1", { state: "working", orchestrator: "conv-orch", prs: [{ repo: "demo/demo", pr: 12, prUrl: "" }] })
@@ -82,11 +81,12 @@ function cleanup({ dir, inbox }) {
 // ---- A·假收工投递过滤 ----
 
 test("A·纯函数：出生画面（无 assistant 输出）判 unborn，真实回复/老驱动不拦", () => {
-  assert.equal(finalReplyUnborn({ info: BIRTH_1030_INFO, finalText: TASK_PACKAGE_1030 }), true, "1030 出生画面：只有用户任务包回显")
-  assert.equal(finalReplyUnborn({ info: FAILED_139_INFO, finalText: TURN_FAILED_139 }), false, "中断文案也是模型输出，不归 A 管")
-  assert.equal(finalReplyUnborn({ info: DONE_INFO, finalText: DONE_INFO.lastReply }), false)
-  assert.equal(finalReplyUnborn({ info: { lastReply: "" }, finalText: "" }), false, "空回复走原有「没有最终回复」路径")
-  assert.equal(finalReplyUnborn({ info: null, finalText: "有字但读不到 messages" }), false, "老驱动没有 messages 不拦")
+  assert.equal(finalReplyUnborn(BIRTH_1030_INFO), true, "1030 出生画面：只有用户任务包回显")
+  assert.equal(finalReplyUnborn(FAILED_139_INFO), false, "中断文案也是模型输出，不归 A 管")
+  assert.equal(finalReplyUnborn(DONE_INFO), false)
+  assert.equal(finalReplyUnborn({ lastReply: "" }), false, "空回复走原有「没有最终回复」路径")
+  assert.equal(finalReplyUnborn(null), false, "info 读失败不拦")
+  assert.equal(finalReplyUnborn({ lastReply: "有字但读不到 messages" }), false, "老驱动没有 messages 不拦")
 })
 
 test("A·researcher-1030：出生画面不投递、不置 finished，落 unborn 等模型真实作答后再投", async () => {
@@ -136,7 +136,8 @@ test("B·纯函数：139 中断形态识别 + steer 模板 + 缺失项摘要", (
 })
 
 test("B·specs-139：中断形态先自动 steer 续跑一次；再中断不续跑、投「需人工介入」带中断点摘要", async () => {
-  const t = mkCtx({ status: FAILED_139_STATUS, info: FAILED_139_INFO })
+  // 宽限 0：模拟「续跑轮已结束、读到仍是同形态中断文案」的判定时刻。
+  const t = mkCtx({ status: FAILED_139_STATUS, info: FAILED_139_INFO, notify: { turnFailedResumeGraceSeconds: 0 } })
   try {
     const r1 = await pollOnce(t.ctx)
     assert.equal(r1.steered, 1, "第一轮：自动续跑计数")
@@ -167,11 +168,29 @@ test("B·specs-139：中断形态先自动 steer 续跑一次；再中断不续�
   }
 })
 
+test("B·宽限窗：steer 后侧边栏还没翻 running 时读到同形态文案，不误投「需人工介入」", async () => {
+  const t = mkCtx({ status: FAILED_139_STATUS, info: FAILED_139_INFO }) // 默认宽限 90 秒
+  try {
+    await pollOnce(t.ctx)
+    assert.equal(t.calls.steer.length, 1)
+    // steer 刚发生、侧边栏延迟未翻 running、指纹未变：宽限窗内只等，不 steer 也不投告警。
+    const r2 = await pollOnce(t.ctx)
+    assert.equal(t.calls.steer.length, 1, "宽限窗内不再 steer")
+    assert.equal(r2.steered, 0)
+    assert.equal(t.inbox.list({ status: "pending" }).filter((e) => e.kind === "task.update").length, 0, "宽限窗内不投需人工介入")
+    assert.equal(t.ctx.state.watchers.get("conv-a").lastPhase, "resume-wait")
+    assert.ok(!new Book(t.ctx.cfg.stateFile).notified["conv-a"].idle, "宽限等待不落 idle：新指纹/running 来了要能立刻接住")
+  } finally {
+    cleanup(t)
+  }
+})
+
 test("B·下一轮中断重新允许自动续跑：真实投递已清计数", async () => {
   let phase = "failed1"
   const t = mkCtx({
     status: () => (phase === "failed1" ? FAILED_139_STATUS : { ...FAILED_139_STATUS, chars: 999, head: "H9" }),
     info: () => FAILED_139_INFO,
+    notify: { turnFailedResumeGraceSeconds: 0 },
   })
   try {
     await pollOnce(t.ctx) // 中断 → steer
@@ -190,7 +209,7 @@ test("B·下一轮中断重新允许自动续跑：真实投递已清计数", as
 })
 
 test("B·开关关闭（turnFailedAutoResume=false）：不 steer，中断形态直接投需人工介入", async () => {
-  const t = mkCtx({ status: FAILED_139_STATUS, info: FAILED_139_INFO, cfgExtra: { notify: { turnFailedAutoResume: false } } })
+  const t = mkCtx({ status: FAILED_139_STATUS, info: FAILED_139_INFO, notify: { turnFailedAutoResume: false } })
   try {
     await pollOnce(t.ctx)
     assert.equal(t.calls.steer.length, 0, "关闭后绝不自动续跑")
@@ -233,10 +252,10 @@ test("C·纯 sweep：入箱超时的结论告警路由一次，同事件不重�
 
     await sweepDeliveryAlerts(ctx, {})
     assert.equal(alerts.length, 1, "同一事件只告警一次")
+    assert.equal(ctx.inbox.get(fresh.id)?.status, "pending", "新事件留在箱里等待正常投递，未被 sweep 动过")
 
     const r3 = await sweepDeliveryAlerts({ ...ctx, notifyRouter: alerts.push.bind(alerts), cfg: { ...cfg, notify: { deliveryAlert: false } } }, {})
     assert.equal(r3.skipped, "disabled", "开关关闭直接跳过")
-    assert.ok(fresh, "新事件留在箱里等待正常投递")
   } finally {
     inbox.close?.()
     fs.rmSync(dir, { recursive: true, force: true })

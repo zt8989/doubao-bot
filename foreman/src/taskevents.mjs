@@ -99,8 +99,8 @@ export function enqueueTaskUpdate(ctx, { watcher, phase, fingerprint = "", final
 // info.messages 里没有任何 assistant 输出，lastReply 只是 dws 兜底回显的用户任务包全文
 // （出生画面）。这不是业务结论：投出去路由会误判会话死亡、重派造成双跑。
 // 空回复与读不到 messages 的老驱动不拦（保持原行为）。
-export function finalReplyUnborn({ info = null, finalText = "" } = {}) {
-  const text = String(finalText ?? "").trim()
+export function finalReplyUnborn(info = null) {
+  const text = String(info?.lastReply ?? "").trim()
   if (!text) return false
   const messages = Array.isArray(info?.messages) ? info.messages : null
   if (!messages) return false
@@ -177,7 +177,7 @@ export async function sweepDeliveryAlerts(ctx, { now = new Date(), watchers = []
     if (led.observedPhase !== "unborn" || led.gone) continue
     const at = Date.parse(led.observedAt ?? "")
     if (!Number.isFinite(at) || at > cutoff) continue
-    const alertKey = `unborn:${w.target}`
+    const alertKey = book.unbornAlertKey(w.target)
     if (book.deliveryAlerts[alertKey]) continue
     const text = [
       "【Foreman · 假收工超时告警】",
