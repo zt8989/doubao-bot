@@ -20,7 +20,7 @@ import {
   openWorkSession,
   TERMINAL_ISSUE_STATES,
 } from "./sessionflow.mjs"
-import { enqueueTaskUpdate, deliverTaskUpdate, finishDeliveryGuard } from "./taskevents.mjs"
+import { enqueueTaskUpdate, deliverTaskUpdate, finishDeliveryGuard, finalReplyUnborn, turnFailedShape, TURN_FAILED_RESUME_TEXT, turnFailedMissing, sweepDeliveryAlerts } from "./taskevents.mjs"
 import { findWorkspace, mergeWorkspace, repoWorktreeRoot, upsertPr } from "./workspaces.mjs"
 import { WorkflowEngine } from "./workflow/engine.mjs"
 import { NODE_TEARDOWN, runNodeCleanup, resolveIssueKey, issueKeyForPr } from "./workflow/cleaners.mjs"
@@ -145,6 +145,14 @@ export function watchersFor(book, _cfg) {
 export function notifyMaxAttempts(cfg) {
   const n = Number(cfg?.notify?.maxAttempts ?? cfg?.maxNotifyAttempts ?? 2)
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 2
+}
+
+// turnFailedAutoResumeMax：收工形态是 Turn failed 时自动 steer 续跑的次数上限（防循环，默认 1）。
+// notify.turnFailedAutoResume=false 或上限 0 关闭：不自动续跑，中断形态直接按「需人工介入」投递。
+export function turnFailedAutoResumeMax(cfg) {
+  if (cfg?.notify?.turnFailedAutoResume === false) return 0
+  const n = Number(cfg?.notify?.turnFailedAutoResumeMax ?? 1)
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 1
 }
 
 // ---- 投递口径（每次新建会话）----
@@ -1812,12 +1820,55 @@ export async function pollOnce(ctx) {
       // 跑完且指纹变了：只读取最终回复并写持久 Inbox。不得在这里解析 RESULT、
       // 推进工单业务状态、push/开 PR 或直接给编排发消息；这些决定统一交给所属编排。
       let finalText = ""
+      let info = null
       try {
-        const info = await session.info(w.target)
+        info = await session.info(w.target)
         finalText = String(info?.lastReply ?? "").trim()
       } catch (e) {
         state.dwsErrors++
         log(`载体 info ${w.target} 失败：${e.message}`)
+      }
+
+      // 假收工过滤（researcher-1030）：模型尚未作答（0 token/无 assistant 输出），「最终回复」
+      // 只是任务包回显的出生画面——不是结论，投出去路由会误判死亡并重派双跑。
+      // 不投递、不置 finished：落 unborn + idle 等侧边栏 running 唤醒重判；挂起超时由告警 sweep 提醒路由。
+      if (finalReplyUnborn({ info, finalText })) {
+        book.markTaskObserved(key, "unborn", { fingerprint: decision.fingerprint })
+        book.markIdle(key, { fingerprint: decision.fingerprint })
+        rec.lastPhase = "unborn"
+        rec.lastPollAt = nowIso()
+        log(`假收工过滤 ${w.target}：会话没有任何模型输出（任务包回显/出生画面），不投递、保持等待`)
+        continue
+      }
+
+      // Turn failed 自动续跑（specs-139）：最终回复是中断文案时先自动 steer 一次续跑；
+      // 同一轮中断最多 steer turnFailedAutoResumeMax 次（默认 1）防循环，用完才投「需人工介入」。
+      const failedShape = turnFailedShape(finalText)
+      let steerCount = 0
+      if (failedShape) {
+        steerCount = Number((book.notified[key] ?? {}).autoSteer?.count ?? 0)
+        const steerCap = turnFailedAutoResumeMax(cfg)
+        if (steerCount < steerCap && typeof session.steer === "function") {
+          try {
+            await session.steer(w.target, TURN_FAILED_RESUME_TEXT)
+            book.markAutoSteer(key, decision.fingerprint)
+            // 指纹先记一笔：续跑轮还没出结果，别每轮 poll 重复消费同一份中断文案。
+            book.markAttempted(key, decision.fingerprint, { phase: decision.phase, chars: status?.chars ?? 0, error: "turn-failed-auto-resume" })
+            out.steered++
+            log(`Turn failed 自动续跑 ${w.target}：已 steer 续跑（本轮第 ${steerCount + 1} 次）`)
+            continue
+          } catch (e) {
+            log(`Turn failed 自动续跑 ${w.target} 失败：${e.message}；改投需人工介入`)
+          }
+        }
+      }
+
+      // 走到交付仍是中断形态（上限用完/续跑失败/开关关闭）：按「需人工介入」投递，附中断点摘要。
+      let deliverPhase = decision.phase
+      let turnFailedItems = []
+      if (failedShape) {
+        deliverPhase = "unfinished"
+        turnFailedItems = [turnFailedMissing(finalText, steerCount)]
       }
 
       if (ctx.engine?.paused?.("notify")) {
@@ -1844,8 +1895,8 @@ export async function pollOnce(ctx) {
       // 收工前置校验（工单 #10）：工单绑定的编码会话投「收工」前，该单必须已有 PR
       // （账本 prs[] 或老字段 pr，pr-open 或已合并都算）。缺失降级为 unfinished 并附缺失项，
       // 不静默收工；reviewer 会话（watch.role=reviewer）不开 PR，自然豁免。
-      const guarded = finishDeliveryGuard({ watcher: w, issue: iss, phase: decision.phase })
-      if (guarded.phase !== decision.phase) {
+      const guarded = finishDeliveryGuard({ watcher: w, issue: iss, phase: deliverPhase })
+      if (guarded.phase !== deliverPhase) {
         out.unfinished = (out.unfinished ?? 0) + 1
         log(`收工校验 ${w.target}：${issKey} 缺 PR，降级为「未完成」投递（不静默收工）`)
       }
@@ -1854,7 +1905,7 @@ export async function pollOnce(ctx) {
         phase: guarded.phase,
         fingerprint: decision.fingerprint,
         finalText,
-        missing: guarded.missing,
+        missing: [...turnFailedItems, ...guarded.missing],
       })
       if (!published.ok) {
         log(`任务事件未入箱 ${w.target}：${published.reason}；不落 idle，下一轮重试`)
@@ -1864,6 +1915,14 @@ export async function pollOnce(ctx) {
       rec.eventQueuedAt = nowIso()
       log(`任务事件已入箱 ${w.target}：${decision.phase} → ${published.owner}（等待 Worker 投递）`)
       // 关键：enqueue 只代表持久化，不能 park；deliverTaskUpdate 成功 queue 后才 markIdle。
+    }
+    // 回投滞留 / 出生画面超时告警（可靠性三修 C）：结论入箱后迟迟没送达、或 unborn 挂起超时，
+    // 主动提醒路由（复用 notifyRouter 通道）。失败只记日志，不影响本轮轮询结果。
+    try {
+      const swept = await sweepDeliveryAlerts(ctx, { watchers })
+      if (swept.alerted) out.deliveryAlerts = swept.alerted
+    } catch (e) {
+      log(`回投滞留告警 sweep 失败：${e.message}`)
     }
     // 收口工单的编排会话也在这轮收：工单 done 之后它没有下一件事了，
     // 不收就会每张单在侧边栏留一条「工单编排」，越积越多。复用同一份侧边栏判断在不在跑。

@@ -396,12 +396,16 @@ export class Book {
     this.reload()
     const key = String(target)
     const prev = this.notified[key] ?? {}
+    const observedPhase = String(phase ?? "")
     this.notified[key] = {
       ...prev,
-      observedPhase: String(phase ?? ""),
+      observedPhase,
       observedAt: nowIso(),
       observedFingerprint: extra.fingerprint ?? prev.observedFingerprint ?? "",
     }
+    // 离开 unborn（真作答/gone/收工重判）就清出生画面告警标记，下次再出生画面还能再告警。
+    // 内联删除、不走 clearDeliveryAlert：那会再 reload 一次，把上面未落盘的改动冲掉。
+    if (observedPhase !== "unborn") delete this.deliveryAlerts[`unborn:${key}`]
     this.save()
     return this.notified[key]
   }
@@ -410,7 +414,7 @@ export class Book {
   markNotified(target, fingerprint, extra = {}) {
     this.reload()
     const prev = this.notified[String(target)] ?? {}
-    this.notified[String(target)] = {
+    const next = {
       ...prev,
       fingerprint,
       at: nowIso(),
@@ -421,8 +425,12 @@ export class Book {
       lastError: "",
       ...extra,
     }
+    // 结论送达即一轮收工闭环：清自动续跑计数——防循环上限只约束同一轮中断，
+    // 下一轮（隔了一次真实投递）再中断重新允许自动续跑一次。
+    delete next.autoSteer
+    this.notified[String(target)] = next
     this.save()
-    return this.notified[String(target)]
+    return next
   }
 
   // 发出去之前先记一笔：同一指纹的尝试次数 +1。载体 send 有时会「消息到了却报发送失败」，
@@ -440,6 +448,27 @@ export class Book {
       attempts: (same ? Number(prev.attempts ?? 0) : 0) + 1,
       failed: Number(prev.failed ?? 0) + (same ? 1 : 1),
       lastError: extra.error ?? prev.lastError ?? "",
+      // Turn failed 自动续跑留痕必须跨 markAttempted 存活：它记的正是同一指纹的处理痕迹
+      // （steer 后先 markAutoSteer 再 markAttempted），不带 prev 就会把续跑次数清零、防循环失效。
+      ...(prev.autoSteer ? { autoSteer: prev.autoSteer } : {}),
+    }
+    this.save()
+    return this.notified[key]
+  }
+
+  // Turn failed 自动续跑留痕：{ count, fingerprint, at }。count 是本轮中断已自动续跑的次数，
+  // markNotified（结论送达）时清零；pollOnce 按它卡「最多自动续跑 N 次」防循环。
+  markAutoSteer(target, fingerprint) {
+    this.reload()
+    const key = String(target)
+    const prev = this.notified[key] ?? {}
+    this.notified[key] = {
+      ...prev,
+      autoSteer: {
+        count: Number(prev.autoSteer?.count ?? 0) + 1,
+        fingerprint: String(fingerprint ?? ""),
+        at: nowIso(),
+      },
     }
     this.save()
     return this.notified[key]
@@ -495,6 +524,28 @@ export class Book {
     delete prev.goneAt
     this.save()
     return prev
+  }
+
+  // 回投滞留 / 出生画面超时告警去重：{ "inbox:<事件id>" | "unborn:<会话target>": { at, ... } }
+  // 同一条滞留事件、同一段出生画面只告警一次；clearDeliveryAlert 见 markTaskObserved。
+  get deliveryAlerts() {
+    return this.data.deliveryAlerts ?? (this.data.deliveryAlerts = {})
+  }
+
+  markDeliveryAlert(key, info = {}) {
+    this.reload()
+    this.deliveryAlerts[String(key)] = { at: nowIso(), ...info }
+    this.save()
+    return this.deliveryAlerts[String(key)]
+  }
+
+  clearDeliveryAlert(key) {
+    this.reload()
+    const k = String(key)
+    if (!this.deliveryAlerts[k]) return false
+    delete this.deliveryAlerts[k]
+    this.save()
+    return true
   }
 
   // reload 从盘上重读：服务里一次 notify 可能耗时几十秒，期间别的进程（run/CLI）
