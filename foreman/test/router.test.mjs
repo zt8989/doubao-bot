@@ -175,6 +175,44 @@ test("从未成功投递的会话也从首次失败计满24小时才轮换", asy
   assert.equal(new Book(stateFile).data.router.failingSince, "")
 })
 
+test("投递口径：mode=steer 走 session.steer，默认与无 steer 载体一律 queue", async () => {
+  const f = fixture()
+  try {
+    const steered = []
+    f.session.steer = async (target, text) => {
+      steered.push({ target, text })
+      return { ok: true }
+    }
+    // 预置现役 router 会话（复用分支才会走到 queue/steer 选择）
+    const book = new Book(f.cfg.stateFile)
+    book.data.router = { convId: "router-live", name: "foreman-router-live", createdAt: "2026-11-19T00:00:00Z", lastSentAt: "2026-11-19T00:00:00Z" }
+    book.save()
+
+    await routerOnce(f, { now: new Date("2026-11-19T01:00:00Z"), notices: ["用户在说话"], mode: "steer" })
+    assert.equal(steered.length, 1, "用户消息走 steer")
+    assert.equal(f.queued.length, 0, "steer 模式不落 queue")
+
+    // 默认（foreman 自己的事件）：一律 queue，不用 steer
+    await routerOnce(f, { now: new Date("2026-11-19T02:00:00Z"), notices: ["任务更新通知"] })
+    assert.equal(steered.length, 1)
+    assert.equal(f.queued.length, 1)
+  } finally {
+    fs.rmSync(f.dir, { recursive: true, force: true })
+  }
+
+  // 载体没有 steer：mode=steer 退回 queue，不因载体差异断链
+  const f2 = fixture()
+  try {
+    const book = new Book(f2.cfg.stateFile)
+    book.data.router = { convId: "router-live", name: "foreman-router-live", createdAt: "2026-11-19T00:00:00Z", lastSentAt: "2026-11-19T00:00:00Z" }
+    book.save()
+    await routerOnce(f2, { now: new Date("2026-11-19T01:00:00Z"), notices: ["用户在说话"], mode: "steer" })
+    assert.equal(f2.queued.length, 1, "无 steer 的载体退回 queue")
+  } finally {
+    fs.rmSync(f2.dir, { recursive: true, force: true })
+  }
+})
+
 test("投递失败不刷新成功时间，满24小时才重建路由会话", async () => {
   const f = fixture()
   try {

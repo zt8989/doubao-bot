@@ -73,7 +73,9 @@ export function createChatWorkflow(ctx) {
       const batch = Array.isArray(events) ? events : [events]
       const notices = batch.filter(Boolean).map(noticeOf)
       if (!notices.length) return { ok: true, skipped: "empty" }
-      const result = await routerOnce(ctx, { force: true, scheduled: false, notices })
+      // 用户发的消息走 steer：插进 router 当前轮，在跑也能立刻看到（2026-12-09 用户规矩：
+      // 除用户消息 steer 到 router 外，其他事件一律 queue 排队，不打断编排）。
+      const result = await routerOnce(ctx, { force: true, scheduled: false, notices, mode: "steer" })
       if (!result.ok || result.skipped) throw new Error(result.error || `Router Agent 暂时不可投递：${result.skipped}`)
       return result
     },

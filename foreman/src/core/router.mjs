@@ -59,7 +59,7 @@ function saveRouterRecord(book, value) {
   book.data.inspector = value
 }
 
-async function deliver(ctx, rec, text, { now, action, reason = "", scheduled = false }) {
+async function deliver(ctx, rec, text, { now, action, reason = "", scheduled = false, mode = "queue" }) {
   const { cfg, session } = ctx
   const book = new Book(cfg.stateFile)
   let convId = rec?.convId ?? ""
@@ -89,7 +89,11 @@ async function deliver(ctx, rec, text, { now, action, reason = "", scheduled = f
     convId = String(opened?.convId ?? "").trim()
     if (!convId) throw new Error("新建 router agent 会话成功返回但没有 convId")
   } else {
-    await session.queue(convId, text)
+    // 投递口径（2026-12-09 用户规矩）：只有用户发的消息走 steer（插进当前轮，router 在跑也能
+    // 立刻看到）；foreman 自己的事件（task.update/notice/schedule/hand…）一律 queue 排队，
+    // 不打断 router 手头的编排。载体没有 steer 时退回 queue（行为兜底，不因载体差异断链）。
+    if (mode === "steer" && typeof session.steer === "function") await session.steer(convId, text)
+    else await session.queue(convId, text)
   }
 
   const at = now.toISOString()
@@ -121,7 +125,7 @@ async function deliver(ctx, rec, text, { now, action, reason = "", scheduled = f
   return { ok: true, action, ...(reason ? { reason } : {}), convId, name, sentAt: at }
 }
 
-export async function routerOnce(ctx, { now = new Date(), force = false, notice = "", notices = null, scheduled = null } = {}) {
+export async function routerOnce(ctx, { now = new Date(), force = false, notice = "", notices = null, scheduled = null, mode = "queue" } = {}) {
   const runtime = ctx.state?.router ?? ctx.state?.inspector ?? (ctx.state ? (ctx.state.router = {}) : {})
   if (runtime.running) return { ok: true, skipped: "busy" }
   runtime.running = true
@@ -152,7 +156,7 @@ export async function routerOnce(ctx, { now = new Date(), force = false, notice 
     }
     sections.push(...noticeList)
     const text = sections.join("\n\n")
-    const out = await deliver(ctx, rec, text, { now, action, reason: stale ? "stale-24h" : "", scheduled: includeScheduled })
+    const out = await deliver(ctx, rec, text, { now, action, reason: stale ? "stale-24h" : "", scheduled: includeScheduled, mode })
     runtime.lastAt = out.sentAt
     runtime.count = Number(runtime.count ?? 0) + 1
     runtime.lastResult = out

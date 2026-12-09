@@ -8,6 +8,7 @@ import { AgentWorker, InboxStore } from "../src/core/inbox.mjs"
 import { createChatWorkflow, noticeOf } from "../src/workflow/chat.mjs"
 import { startConsoleHttp } from "../src/consolehttp.mjs"
 import { handleRequest } from "../src/service.mjs"
+import { Book } from "../src/book.mjs"
 
 function fixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-chat-"))
@@ -62,6 +63,26 @@ test("noticeOf：飞书来源附来源说明与建议回复命令，控制台消
   assert.match(image, /foreman send --type feishu/)
   assert.equal(consoleMsg, "【Chat UI 用户消息】\n控制台问的")
   assert.equal(noticeOf({ text: "缺来源", payload: { source: "feishu" } }), "【Chat UI 用户消息】\n缺来源")
+})
+
+test("Chat 用户消息投递走 steer：插进 router 当前轮，不落 queue（2026-12-09 用户规矩）", async (t) => {
+  const f = fixture()
+  t.after(() => fs.rmSync(f.dir, { recursive: true, force: true }))
+  const steered = []
+  f.ctx.session.steer = async (target, text) => {
+    steered.push({ target, text })
+    return { ok: true }
+  }
+  const book = new Book(f.ctx.cfg.stateFile)
+  book.data.router = { convId: "router-live", name: "foreman-router-live", createdAt: new Date().toISOString(), lastSentAt: new Date().toISOString() }
+  book.save()
+
+  const r = await f.chat.deliver([{ text: "帮我看看这个报错", payload: { source: "feishu", chatType: "p2p", chatId: "oc_x" } }])
+  assert.equal(r.ok, true)
+  assert.equal(steered.length, 1, "用户消息必须走 steer")
+  assert.equal(steered[0].target, "router-live")
+  assert.match(steered[0].text, /帮我看看这个报错/)
+  assert.equal(f.queued.length, 0, "用户消息不得走 queue")
 })
 
 test("Chat 消息先持久化到 Inbox，Worker 消费后才投递 Router Agent", async (t) => {
