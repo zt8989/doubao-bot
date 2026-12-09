@@ -755,6 +755,23 @@ function callerOrchestrator(flags = {}) {
 }
 
 
+// foreman task report：工作会话主动回投结论给路由（2026-12-09 口径：主动发送优先，
+// 定时轮询兜底异常中断）。会话身份自动识别：TUI 启动命令带 HERDR_PANE_ID（cleanEnv 也保留），
+// 落不到再用 ZCODE_SESSION_ID；都可以 --session 显式覆盖。
+async function cmdTaskReport(pos, flags) {
+  const cfg = loadConfig(flags.config)
+  const fileFlag = strFlag(flags.file)
+  const text = strFlag(flags.text) || (fileFlag ? fs.readFileSync(fileFlag, "utf8") : "")
+  if (!text.trim()) throw new Error("用法：foreman task report --text <结论> [--file <结论文档>] [--session <会话名|convId>]")
+  const session = strFlag(flags.session)
+    || String(process.env.HERDR_PANE_ID ?? "").trim()
+    || String(process.env.ZCODE_SESSION_ID ?? "").trim()
+  if (!session) throw new Error("认不出会话身份（环境里没有 HERDR_PANE_ID）：请显式 --session <会话名|convId>")
+  const r = await callRaw(await resolvePort(cfg), { id: "cli", cmd: "task report", text, session }, 60000)
+  if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
+  return out({ ok: true, ...r })
+}
+
 async function cmdHand(pos, flags) {
   const ref = String(pos[0] ?? flags.issue ?? "").trim()
   if (!ref) throw new Error("用法：foreman hand <owner/name>#<单号> [--confirm]")
@@ -921,6 +938,8 @@ async function main() {
       return cmdSteer(pos, flags)
     case "hand":
       return cmdHand(pos, flags)
+    case "task":
+      return cmdTaskReport(pos, flags)
     case "route":
     case "router":
     case "inspect":

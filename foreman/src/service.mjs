@@ -1932,6 +1932,17 @@ export async function pollOnce(ctx) {
         continue
       }
 
+      // 主动回投去重（2026-12-09 口径）：工作会话已 task report 过这轮结论（标记晚于最近一次
+      // 唤醒），轮询不再重复投同一轮；异常中断的会话没来得及自报，轮询照常兜底。
+      if (prev.selfReportedAt && (!prev.wokeAt || prev.selfReportedAt >= prev.wokeAt)) {
+        const payload = { issueKey: issKey, target: w.target, kind: "self-reported-skip", detail: "会话已主动回投，轮询免重" }
+        if (engine.lifecycle && typeof engine.lifecycle.emit === "function") await engine.lifecycle.emit("notice.delivered", payload)
+        else await engine.emit("notice.delivered", payload)
+        log(`回投跳过 ${w.target}：已主动 task report（${prev.selfReportedAt}），轮询兜底免重`)
+        park()
+        continue
+      }
+
       const published = enqueueTaskUpdate({ ...ctx, book: book2 }, {
         watcher: w,
         phase: decision.phase,
@@ -2752,6 +2763,43 @@ export async function handleRequest(ctx, req) {  const id = req?.id
     } catch (e) {
       return fail(e.code || "session-archive-failed", e.message)
     }
+  }
+
+  // 工作会话主动回投（2026-12-09 口径：主动发送优先，定时轮询兜底异常中断）：
+  // 会话内 `foreman task report --text "<结论>"` 把结论作为 task.update 直接入箱投路由。
+  // 会话身份由 CLI 从 HERDR_PANE_ID 环境取（TUI 启动命令里带，cleanEnv 也保留），或显式 --session。
+  if (cmd === "task report") {
+    const text = String(req?.text ?? "").trim()
+    const sessionId = String(req?.session ?? "").trim()
+    if (!text) return fail("bad_request", "task report 需要 --text（结论正文）或 --file <结论文档>")
+    if (!sessionId) return fail("bad_request", "task report 缺会话身份：在工作会话内直接跑（自动识别），或显式 --session <会话名|convId>")
+    const ledger = ctx.session?.ledger ?? ctx.session?.driver?.ledger ?? null
+    let entry = null
+    try {
+      entry = ledger?.targetForResume?.(sessionId) ?? null
+    } catch {
+      entry = null
+    }
+    const watcher = {
+      target: String(entry?.key ?? sessionId),
+      name: String(entry?.name ?? sessionId),
+      issueKey: null,
+      repo: "",
+      number: null,
+      notifyTo: "",
+      parent: "",
+    }
+    const book2 = new Book(ctx.cfg.stateFile)
+    book2.markSelfReported(watcher.target)
+    const published = enqueueTaskUpdate({ ...ctx, book: book2 }, {
+      watcher,
+      phase: "finished",
+      fingerprint: `self:${Date.now()}`,
+      finalText: text,
+    })
+    if (!published.ok) return fail("enqueue-failed", `主动回投未入箱：${published.reason}（定时轮询会兜底）`)
+    ctx.log?.(`主动回投已入箱 ${watcher.target}（task report）→ ${published.owner}；轮询兜底对这轮免重`)
+    return ok({ ok: true, eventId: published.id, status: published.status, owner: published.owner, target: watcher.target })
   }
 
   // router 编排专用：把审查意见等续说给既有工作会话（输入排队，立即返回）。

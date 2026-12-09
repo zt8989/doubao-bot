@@ -401,3 +401,39 @@ test("Worker queue 失败：事件留在 Inbox，任务不 idle；重试成功�
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("主动回投免重：会话已 task report 的这轮，轮询不再重复投递（2026-12-09 口径）", async () => {
+  const { ctx, dir, inbox } = mkCtx({
+    runningMap: async () => ({ "conv-a": { running: false, title: "w" } }),
+    status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
+  })
+  try {
+    new Book(ctx.cfg.stateFile).markSelfReported("conv-a")
+    const r = await pollOnce(ctx)
+    assert.equal(inbox.list({ status: "pending" }).length, 0, "已主动回投的轮次不入箱")
+    assert.equal(new Book(ctx.cfg.stateFile).notified["conv-a"]?.idle, true, "免重后照常落 idle")
+    assert.match(ctx.state.lastPollResult || "", /检查 1/)
+  } finally {
+    inbox.close?.()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("新一轮开始（wokeAt 晚于自报）：旧主动回投标记不再拦新结论", async () => {
+  const { ctx, dir, drain, inbox } = mkCtx({
+    runningMap: async () => ({ "conv-a": { running: false, title: "w" } }),
+    status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
+  })
+  try {
+    // 上一轮自报后 steer 唤起新一轮（wokeAt 更新），旧标记不拦这一轮的收工投递
+    new Book(ctx.cfg.stateFile).markSelfReported("conv-a", { wokeAt: new Date(Date.now() + 5000).toISOString() })
+    await pollOnce(ctx)
+    const pending = inbox.list({ status: "pending" })
+    assert.equal(pending.length, 1, "新一轮结论照常入箱")
+    await drain()
+    assert.equal(new Book(ctx.cfg.stateFile).notified["conv-a"]?.idle, true)
+  } finally {
+    inbox.close?.()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

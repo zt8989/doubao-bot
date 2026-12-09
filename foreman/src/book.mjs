@@ -461,6 +461,8 @@ export class Book {
   }
 
   // 侧边栏又把它报成 running：清掉 idle，等下一次收工重新判一轮。
+  // 新一轮开始也作废上一轮的主动回投标记（selfReportedAt）——续说后要的是新一轮的结论，
+  // 老标记不清会让 pollOnce 把新一轮收工误判成「已主动回投」而漏投。
   clearIdle(target) {
     this.reload()
     const key = String(target)
@@ -468,8 +470,20 @@ export class Book {
     if (!prev || !prev.idle) return prev ?? null
     prev.idle = false
     prev.wokeAt = nowIso()
+    prev.selfReportedAt = ""
     this.save()
     return prev
+  }
+
+  // 工作会话主动回投（task report）记账：pollOnce 见到这轮已自报就跳过轮询回投，
+  // 定时轮询降级为异常中断的兜底（2026-12-09 口径：主动发送优先）。
+  markSelfReported(target, extra = {}) {
+    this.reload()
+    const key = String(target)
+    const prev = this.notified[key] ?? {}
+    this.notified[key] = { ...prev, selfReportedAt: nowIso(), ...extra }
+    this.save()
+    return this.notified[key]
   }
 
   // 侧边栏里根本没有这条（已归档/已收起）：落 gone，之后不再为它读 status。

@@ -20,7 +20,10 @@
 
 任一问题不满足验收标准、引入明显缺陷或缺少必需验证时，将该项 `blocking` 设为 `true`，总结论为 `blocking`。只有不影响本次验收的建议才能是非阻断项，其 `blocking` 必须为 `false`；没有问题时 `issues` 返回空数组，总结论为 `non_blocking`。复审时逐项检查上轮阻断是否真正闭环。输出时 `conclusion` 只能选择 `blocking` 或 `non_blocking`，不要保留竖线，`severity` 也按实际判断选择。
 
-## 输出（最终回复只包含一个 JSON 对象，不附 Markdown 代码围栏或额外解释）
+## 输出（先主动回投，再最终回复；最终回复只包含一个 JSON 对象，不附 Markdown 代码围栏或额外解释）
+
+1. **主动回投**：判定完成后，先用 `foreman task report --text "<同一份 JSON>"` 把审查结论主动投给路由智能体；发送失败就直接进入最终回复，定时轮询会兜底回投。
+2. **最终回复**：
 
 {
   "conclusion": "blocking|non_blocking",
