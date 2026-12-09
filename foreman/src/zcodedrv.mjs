@@ -305,8 +305,10 @@ const READY_TIMEOUT_MS = 45000
 const STALL_TIMEOUT_MS = 20000
 const TURN_TIMEOUT_MS = 3600000
 const POLL_MS = 2000
-// 屏幕上的「正在干活」迹象：braille spinner、模型响应中、计时器、打断提示（TUI 干活时常驻 viewport）。
-const WORKING_SCREEN_RE = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]|processing model response|🕐|esc to interrupt/
+// 屏幕上的「正在干活」迹象：braille spinner、模型响应中、计时表盘（随耗时走完整个钟面，
+// 只认 🕐 会在 26 分钟时表盘走到 🕆 被误判收工——2026-12-09 验收会话假收工事故）、
+// thinking 指示、steer 等待横幅、打断提示（TUI 干活时常驻 viewport）。
+const WORKING_SCREEN_RE = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]|processing model response|esc to interrupt|[\u{1F550}-\u{1F567}]|Thinking · active|waiting for the next model step|Steering current turn/u
 // TUI 空闲页脚签名（与 #waitReady 的主屏签名同源）。
 const IDLE_FOOTER_RE = /◈ .+ ─ ◉ /
 

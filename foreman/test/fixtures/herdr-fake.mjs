@@ -144,8 +144,12 @@ try {
       }
       // 干活的 pane 视口底部常驻 spinner（真实 TUI 形态，屏幕检测靠它区分 working/idle）；
       // stale 模式模拟「插件漏报收工」：内部轮次早已结束，屏幕看起来就是 idle，无 spinner。
+      // busyScreen 模拟 2026-12-09 验收假收工事故形态：无 braille spinner、页脚常驻，
+      // 只有计时表盘（26 分钟时表盘已走到 🕆）和 thinking 指示能证明在跑。
       if (p.status === "working" && process.env.HERDR_FAKE_STALE_WORKING !== "1") {
-        lines.push("⠋ 处理中… [ 🕐 0m 1s ]")
+        lines.push(process.env.HERDR_FAKE_BUSY_SCREEN === "1"
+          ? "◇ Thinking · active\n thinking… ── [ 🕕 26m 30s ]"
+          : "⠋ 处理中… [ 🕐 0m 1s ]")
       }
       console.log(lines.slice(-Number(rest.at(-1) ?? 12)).join("\n"))
     }

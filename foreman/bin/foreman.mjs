@@ -738,10 +738,11 @@ function callerOrchestrator(flags = {}) {
 
 async function cmdHand(pos, flags) {
   const ref = String(pos[0] ?? flags.issue ?? "").trim()
-  if (!ref) throw new Error("用法：foreman hand <owner/name>#<单号>")
+  if (!ref) throw new Error("用法：foreman hand <owner/name>#<单号> [--confirm]")
   const cfg = loadConfig(flags.config)
   const port = await resolvePort(cfg)
-  const r = await callRaw(port, { id: "cli", cmd: "hand", issue: ref }, 600000)
+  // 接单闸门：单子没指派给我（pickup.me）时要带 --confirm 二次确认（router agent 必须先问过用户）。
+  const r = await callRaw(port, { id: "cli", cmd: "hand", issue: ref, confirm: truthy(flags.confirm) }, 600000)
   if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
   return out({ ok: true, ...r })
 }

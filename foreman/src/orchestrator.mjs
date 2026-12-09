@@ -152,10 +152,19 @@ export async function runRound(ctx) {
       continue
     }
     const pool = sortIssues(eligible(list, repoCfg, cfg, book), cfg.pickup.order, { me: cfg.pickup.me, priority: cfg.pickup.priority })
-    log(`${repoCfg.repo}：open ${list.length} 条，可接 ${pool.length} 条`)
+    // 接单闸门（2026-12-09 规矩）：自动巡检只接指派给我的单。别人的/没人的单跳过并记一笔，
+    // 要接走人工口 `foreman hand --confirm`（routeIssueToRouter 里还有同一道闸兜底）。
+    const me = String(cfg.pickup.me ?? "").trim()
+    const autoPool = me
+      ? pool.filter((it) => (it.assignees ?? []).map((x) => String(x).trim()).includes(me))
+      : pool
+    if (autoPool.length < pool.length) {
+      log(`${repoCfg.repo}：${pool.length - autoPool.length} 条非指派给 ${me}，自动巡检不接（要接请 foreman hand --confirm）`)
+    }
+    log(`${repoCfg.repo}：open ${list.length} 条，可接 ${autoPool.length} 条`)
 
     let count = 0
-    for (const it of pool) {
+    for (const it of autoPool) {
       if (count >= cfg.perRepoPerRound) break
       // 服务端自动巡检时限制整轮总数，CLI 不传就没有这个上限。
       if (ctx.maxTotal && handled.length >= ctx.maxTotal) break

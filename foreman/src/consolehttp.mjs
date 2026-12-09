@@ -642,8 +642,9 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
         } catch (e) {
           return sendJson(res, 400, { ok: false, error: e.code || "bad_request", message: e.message })
         }
-        const r = await ctx.pickIssue({ repo: body?.repo, number: body?.number })
-        const conflict = new Set(["already-handled", "already-handed", "running", "node-paused", "locked"])
+        const r = await ctx.pickIssue({ repo: body?.repo, number: body?.number, confirm: Boolean(body?.confirm) })
+        // assignee-mismatch = 接单闸门要求二次确认：409 + 原 error 原样回，前端弹确认框带 confirm 重发。
+        const conflict = new Set(["already-handled", "already-handed", "running", "node-paused", "locked", "assignee-mismatch"])
         return sendJson(res, r?.ok ? 200 : conflict.has(r?.error) ? 409 : 400, r)
       }
 

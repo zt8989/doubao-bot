@@ -303,7 +303,12 @@ test("hand 认领：接单先指派给当前用户，再投 router 记 handed", 
     const routed = []
     const ctx = mkCtx(cfg, fakeTracker(calls))
     ctx.notifyRouter = async (e) => { routed.push(e); return { ok: true } }
-    const out = await handleRequest(ctx, { id: "m", cmd: "hand", issue: "yyzl/demo#41" })
+    // 接单闸门：无人指派的单要带 confirm 二次确认才放行；不带会被拒且不认领
+    const refused = await handleRequest(ctx, { id: "m", cmd: "hand", issue: "yyzl/demo#41" })
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error, "assignee-mismatch")
+    assert.equal(routed.length, 0, "未确认不投 router")
+    const out = await handleRequest(ctx, { id: "m", cmd: "hand", issue: "yyzl/demo#41", confirm: true })
     assert.equal(out.ok, true)
     assert.equal(out.state, "handed")
     const ai = calls.findIndex((c) => c[0] === "assign" && c[3] === "233151")

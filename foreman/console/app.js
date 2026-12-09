@@ -2055,7 +2055,8 @@ class FmConsole extends LitElement {
   }
 
   // 手动接单：只派这一条。派完立刻刷新今日任务与队列，让结果当场可见。
-  async pickCandidate({ repo, number } = {}) {
+  // 接单闸门：单子没指派给自己时服务回 assignee-mismatch——弹确认框，用户同意后带 confirm 重发。
+  async pickCandidate({ repo, number, confirm = false } = {}) {
     const key = `${repo}#${number}`
     if (!repo || !number || this.candBusy) return
     this.candBusy = key
@@ -2065,10 +2066,18 @@ class FmConsole extends LitElement {
       const res = await fetch("/api/pick", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ repo, number }),
+        body: JSON.stringify({ repo, number, confirm }),
       })
       const body = await res.json()
-      if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`)
+      if (!res.ok || body.ok === false) {
+        if (body.error === "assignee-mismatch" && !confirm
+          && typeof window.confirm === "function"
+          && window.confirm(`${body.message || "这张单没有指派给你"}\n\n确认要接下这张单吗？`)) {
+          this.candBusy = ""
+          return this.pickCandidate({ repo, number, confirm: true })
+        }
+        throw new Error(body.message || `HTTP ${res.status}`)
+      }
       this.candError = ""
       this.candNote = body.decision
         ? `已接下 ${key}（决策单）：换了一套提示词让 agent 自己判断要不要做，不登记监听`

@@ -5,6 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { openWorkSession } from "../src/sessionflow.mjs"
+import { handleRequest } from "../src/service.mjs"
 import { Book } from "../src/book.mjs"
 
 function fixture() {
@@ -115,4 +116,30 @@ test("openWorkSession：参数校验（role/repo/task-file）", async () => {
   const empty = path.join(path.dirname(taskFile), "empty.md")
   fs.writeFileSync(empty, "  ")
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile: empty }), /任务包文件是空的/)
+})
+
+test("session steer：显式续说清掉上一轮 idle，续说轮的收工才会重新投递（2026-12-09 验收事故）", async () => {
+  const { ctx, dir, taskFile } = fixture()
+  const mainCheckout = path.join(dir, "main-checkout")
+  fs.mkdirSync(mainCheckout)
+  await openWorkSession(ctx, { role: "acceptance", cwd: mainCheckout, taskFile })
+  const target = "conv-work-1"
+  // 模拟上一轮已收工：投递完成落了 idle——watch 从此每轮跳过这条会话
+  new Book(ctx.cfg.stateFile).markIdle(target)
+  assert.equal(new Book(ctx.cfg.stateFile).notified[target].idle, true)
+
+  const steered = []
+  ctx.session.steer = async (t, text) => {
+    steered.push({ target: t, text })
+    return { ok: true }
+  }
+  const r = await handleRequest(ctx, { id: "cli", cmd: "session steer", target, text: "补一份验收报告" })
+  assert.equal(r.ok, true)
+  assert.equal(steered.length, 1)
+  assert.equal(steered[0].target, target)
+
+  const after = new Book(ctx.cfg.stateFile).notified[target]
+  assert.equal(after.idle, false, "idle 已清，pollOnce 才会重新判这轮收工并投递")
+  assert.ok(after.wokeAt, "wokeAt 已记")
+  assert.equal(after.gone, undefined, "未落 gone 时不该凭空造出 gone")
 })

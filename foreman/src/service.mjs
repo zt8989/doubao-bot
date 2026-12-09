@@ -211,13 +211,17 @@ export function readFixedPrompt(cfg, repo = "", { lane = "dispatch" } = {}) {
 
 // 聊天消息投递确认：轮询 router 转录，直到每条消息的归一化前缀都出现在新增 user 消息里。
 // transcript 直读优先，非 zcode 载体/直读失败回落 messagesBase；超时抛错 → 事件回 Inbox 重试。
-export async function confirmChatDelivered(ctx, events, sinceMs, { timeoutMs = 30000, pollMs = 2000, stream = null, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+// zcode 载体会话在跑时消息是「排队后台续跑」——要等当前 turn 收工才上转录，固定 30s 会把
+// 排队误判成投递丢失，重试再投一份，turn 一结束 N 份一起注入（2026-12-09 飞书消息反复投送事故：
+// 同一条消息重试 7 次）。带 runningFn 时 deadline 跟着会话态顺延，硬上限 maxWaitMs 兜底防挂死。
+export async function confirmChatDelivered(ctx, events, sinceMs, { timeoutMs = 30000, maxWaitMs = 600000, runningFn = null, pollMs = 2000, stream = null, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const need = (Array.isArray(events) ? events : [events])
     .map((e) => String(e?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 80))
     .filter(Boolean)
   if (!need.length) return
   const src = stream ?? createChatStreamSource({ ctx, log: ctx.log ?? (() => {}) })
-  const deadline = Date.now() + timeoutMs
+  const startedAt = Date.now()
+  let deadline = startedAt + timeoutMs
   let lastErr = "转录里尚未出现"
   while (Date.now() < deadline) {
     await sleep(pollMs)
@@ -243,8 +247,24 @@ export async function confirmChatDelivered(ctx, events, sinceMs, { timeoutMs = 3
     } catch (e) {
       lastErr = String(e?.message ?? e)
     }
+    // 会话还在跑：消息多半在队列里等 turn 收工，再给一个完整窗口；从进程起步算硬上限，防无限顺延。
+    if (typeof runningFn === "function" && Date.now() < startedAt + maxWaitMs) {
+      try {
+        if (await runningFn()) deadline = Math.min(Date.now() + timeoutMs, startedAt + maxWaitMs)
+      } catch {}
+    }
   }
-  throw new Error(`投递确认失败（${Math.round(timeoutMs / 1000)}s 内${lastErr}）：事件回 Inbox 重试`)
+  throw new Error(`投递确认失败（${Math.round((Date.now() - startedAt) / 1000)}s 内${lastErr}）：事件回 Inbox 重试`)
+}
+
+// router 会话是否在跑（读载体 runningMap；读不到按没在跑算，确认窗口退回固定短窗）。
+function routerRunningFn(ctx) {
+  return async () => {
+    const target = String(new Book(ctx.cfg.stateFile).data?.router?.convId ?? "").trim()
+    if (!target || typeof ctx.session?.runningMap !== "function") return false
+    const map = await ctx.session.runningMap()
+    return Boolean(map?.[target]?.running)
+  }
 }
 
 // deliverNewSession：把核对完的结论/PR 交给一条新会话。
@@ -709,7 +729,7 @@ async function assignIssueToMe(ctx, { repo, issue, key = "", log = () => {} }) {
 
 // 派单请求：账本记 handed（占槽，容量纪律照旧），事件投 router，由它作为唯一编排者接手。
 // 不建任何编排/工作会话——router 消费事件后在会话内用内部 sub agent 完成编码与审查。
-async function routeIssueToRouter(ctx, { repoCfg, issue, via = "hand" }) {
+async function routeIssueToRouter(ctx, { repoCfg, issue, via = "hand", confirm = false }) {
   const { log = () => {} } = ctx
   const key = `${repoCfg.repo}#${issue.number}`
   const book = new Book(ctx.cfg.stateFile)
@@ -718,6 +738,21 @@ async function routeIssueToRouter(ctx, { repoCfg, issue, via = "hand" }) {
     if (CLOSED_STATES.has(prev.state)) return { ok: false, error: "already-handled", message: `${key} 已经处理过（${prev.state}），不重复派` }
     if (prev.state === "handed") return { ok: false, error: "already-handed", message: `${key} 已投给 router，等它接手` }
     if (prev.state === "working" && !prev.lastFailure) return { ok: false, error: "running", message: `${key} 正在跑，先看它的会话` }
+  }
+  // 接单闸门（2026-12-09 规矩）：默认只接指派给我（pickup.me）的单。指派人是别人或没人的单，
+  // 接了就是替别人兜底——必须二次确认：CLI hand --confirm、控制台确认框重发；
+  // router agent 拿到这个错必须先向用户确认，不得自行 confirm。必须在 assignIssueToMe 之前判，
+  // 否则认领会把指派人覆盖成我，闸门永远看不出来单不是派给我的。
+  const me = String(ctx.cfg?.pickup?.me ?? "").trim()
+  const assignees = (issue.assignees ?? []).map((x) => String(x).trim())
+  if (!confirm && me && !assignees.includes(me)) {
+    log(`接单闸门 ${key}：指派人是 ${assignees.join("、") || "（无）"}，不含 ${me}，需要二次确认才接`)
+    return {
+      ok: false,
+      error: "assignee-mismatch",
+      message: `工单 ${key} 指派人是 ${assignees.join("、") || "（无）"}，不含 ${me}。确认要接这张单，请带 --confirm 重发一次（router agent 必须先向用户确认）`,
+      assignees,
+    }
   }
   // 认领先落账面（指派给当前用户），再把单投给 router：查重 guards 已过，这张单从这刻起是我们的。
   await assignIssueToMe(ctx, { repo: repoCfg.repo, issue, key, log })
@@ -748,7 +783,7 @@ async function routeIssueToRouter(ctx, { repoCfg, issue, via = "hand" }) {
 
 // 控制台手动接单：只派点中的这一条，不看自动接单开关与工作时间；
 // 查重、run.lock、节点暂停照旧守着，避免和 CLI / 自动巡检把同一张单派两遍。
-export async function pickIssue(ctx, { repo = "", number = 0 } = {}) {
+export async function pickIssue(ctx, { repo = "", number = 0, confirm = false } = {}) {
   const { cfg, log = () => {} } = ctx
   const repoCfg = findRepoCfg(cfg, String(repo ?? "").trim())
   if (!repoCfg) return { ok: false, error: "unknown-repo", message: `配置里没有这个工程：${repo || "（空）"}` }
@@ -846,7 +881,7 @@ export async function pickIssue(ctx, { repo = "", number = 0 } = {}) {
 
     let out
     try {
-      out = await routeIssueToRouter(ctx, { repoCfg, issue, via: "pickup" })
+      out = await routeIssueToRouter(ctx, { repoCfg, issue, via: "pickup", confirm })
     } catch (e) {
       finishOperation(ctx, op, "failed", e.message)
       return { ok: false, error: "route-failed", message: e.message }
@@ -1183,6 +1218,8 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
       // bot 的回复经 Outbox 送出后由 feishu 渠道 handler 熄灭，投递失败也熄灭（重试认领会重新点亮）。
       // 明确投递成功才算完成：deliver 只代表「键入了 pane」，还要轮询 router 转录确认消息真的
       // 进了会话（2026-11-27 #353 实测 pane run 报成功但输入被吞），超时未出现就回 Inbox 重试。
+      // 确认窗口带会话态：router 在跑时消息排队等 turn 收工才上转录，deadline 顺延，
+      // 否则固定 30s 会把排队误判成丢失、重试重复投递（2026-12-09 飞书消息反复投送事故）。
       "chat.message": (batch) => {
         const events = Array.isArray(batch) ? batch : [batch]
         try {
@@ -1192,7 +1229,7 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
         return ctx.chat
           .deliver(events)
           .then(async (result) => {
-            await confirmChatDelivered(ctx, events, since)
+            await confirmChatDelivered(ctx, events, since, { runningFn: routerRunningFn(ctx) })
             return result
           })
           .catch((e) => {
@@ -2665,6 +2702,10 @@ export async function handleRequest(ctx, req) {  const id = req?.id
     if (typeof ctx.session?.steer !== "function") return fail("no-session-adapter", "当前载体不支持 steer（会话载体才有）")
     try {
       const r = await ctx.session.steer(target, text)
+      // 显式续说就是重新派活：清掉上一轮收工落下的 idle/gone，pollOnce 才会重新判这轮收工并投递；
+      // 不清的话 watch 会一直睡着，续说的结论永远通知不到编排（2026-12-09 验收会话事故）。
+      new Book(ctx.cfg.stateFile).clearIdle(target)
+      new Book(ctx.cfg.stateFile).clearGone(target)
       ctx.log?.(`工作会话续说：${target}（${text.length} 字）`)
       return ok(r)
     } catch (e) {
@@ -2712,7 +2753,7 @@ export async function handleRequest(ctx, req) {  const id = req?.id
       return fail("gitea-error", `读不到工单 ${repoCfg.repo}#${number}：${e.message}`)
     }
     try {
-      return ok(await routeIssueToRouter(ctx, { repoCfg, issue, via: "hand" }))
+      return ok(await routeIssueToRouter(ctx, { repoCfg, issue, via: "hand", confirm: Boolean(req?.confirm) }))
     } catch (e) {
       return fail("hand-failed", e.message)
     }

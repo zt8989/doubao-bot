@@ -23,7 +23,7 @@ function tmpConfig(obj) {
 }
 
 // herdr 载体的适配器：假 herdr CLI + 假 runtime，状态隔离到临时目录。
-function makeHerdrAdapter({ logs, workMs, block, goneMs, zcodeMode, fallbackDir } = {}) {
+function makeHerdrAdapter({ logs, workMs, block, goneMs, busyScreen, zcodeMode, fallbackDir } = {}) {
   const dir = tmpDir()
   const got = logs ?? []
   const stateFile = path.join(dir, "herdr-fake-state.json")
@@ -34,6 +34,8 @@ function makeHerdrAdapter({ logs, workMs, block, goneMs, zcodeMode, fallbackDir 
   else delete process.env.HERDR_FAKE_BLOCK
   if (goneMs) process.env.HERDR_FAKE_GONE_MS = String(goneMs)
   else delete process.env.HERDR_FAKE_GONE_MS
+  if (busyScreen) process.env.HERDR_FAKE_BUSY_SCREEN = "1"
+  else delete process.env.HERDR_FAKE_BUSY_SCREEN
   // 插件检查走 ZCODE_CLI_SETTINGS_FILE：伪造一个挂了 herdr-zcode 的 setting.json
   const pluginDir = path.join(dir, "fake-plugin")
   fs.mkdirSync(path.join(pluginDir, ".zcode-plugin"), { recursive: true })
@@ -55,6 +57,7 @@ function makeHerdrAdapter({ logs, workMs, block, goneMs, zcodeMode, fallbackDir 
     delete process.env.HERDR_FAKE_WORK_MS
     delete process.env.HERDR_FAKE_BLOCK
     delete process.env.HERDR_FAKE_GONE_MS
+    delete process.env.HERDR_FAKE_BUSY_SCREEN
     if (prevSettings === undefined) delete process.env.ZCODE_CLI_SETTINGS_FILE
     else process.env.ZCODE_CLI_SETTINGS_FILE = prevSettings
   }
@@ -328,6 +331,24 @@ test("herdr 假黄灯兜底：插件漏报收工时按屏幕页脚判收工", as
     assert.match(entry.lastReply, /◈/)
   } finally {
     delete process.env.HERDR_FAKE_STALE_WORKING
+    cleanup()
+  }
+})
+
+test("herdr 忙碌屏幕兜底不误判：表盘+thinking 的在跑画面不许按收工处理（2026-12-09 验收假收工）", async () => {
+  const { adapter, cleanup } = makeHerdrAdapter({ workMs: 5000, busyScreen: true })
+  try {
+    // 无 braille spinner、页脚常驻、只有 🕕 计时表盘和 Thinking · active 能证明在跑：
+    // 旧判定只认 🕐，两个轮次后就会把进行中的会话误判收工、把中途画面当最终回复投出去
+    const out = await adapter.deliver({ name: "长跑验收", prompt: "全量测试" })
+    await new Promise((r) => setTimeout(r, 4500))
+    assert.equal(adapter.driver.resolve(out.convId)?.status, "running", "忙碌屏幕两个轮次内不许判收工")
+    // 真收工（插件报 idle）后正常落账，最终回复是回显而非中途画面
+    await adapter.driver.waitFinished(out.convId, { timeoutMs: 15000, pollMs: 200 })
+    const entry = adapter.driver.resolve(out.convId)
+    assert.equal(entry.status, "done")
+    assert.match(entry.lastReply, /全量测试/)
+  } finally {
     cleanup()
   }
 })

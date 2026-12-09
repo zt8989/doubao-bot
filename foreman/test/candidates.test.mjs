@@ -256,7 +256,7 @@ test("手动接单：普通工单投 router（issue.hand），账本记 handed",
     cfg: cfg({ stateFile }),
     dryRun: true,
     log: () => {},
-    gitea: { viewIssue: async () => ({ ...issue(32), title: "普通单", labels: [], body: "正文" }) },
+    gitea: { viewIssue: async () => ({ ...issue(32), title: "普通单", labels: [], assignees: ["233151"], body: "正文" }) },
     notifyRouter: async (envelope) => {
       sent.push(envelope)
       return { ok: true, action: "inbox", eventId: "evt-hand-32" }
@@ -274,4 +274,79 @@ test("手动接单：普通工单投 router（issue.hand），账本记 handed",
   assert.equal(sent[0].json.issue.number, 32)
   const rec = new Book(stateFile).issue(`${repoCfg.repo}#32`)
   assert.equal(rec.state, "handed")
+})
+
+test("接单闸门：指派人不含我的单不直接接，confirm 二次确认后才放行", async () => {
+  const stateFile = tmpState()
+  const sent = []
+  const ctx = {
+    cfg: cfg({ stateFile }),
+    dryRun: true,
+    log: () => {},
+    gitea: {
+      viewIssue: async (repo, n) => ({
+        ...issue(n),
+        title: n === 33 ? "别人的单" : "无人认领的单",
+        labels: [],
+        assignees: n === 33 ? ["wangwu"] : [],
+        body: "正文",
+      }),
+    },
+    notifyRouter: async (envelope) => {
+      sent.push(envelope)
+      return { ok: true, action: "inbox", eventId: `evt-${envelope.json.issue.number}` }
+    },
+  }
+  // 别人认领的单：直接接被闸门拒绝——不投 router、不落 handed
+  const r = await pickIssue(ctx, { repo: repoCfg.repo, number: 33 })
+  assert.equal(r.ok, false)
+  assert.equal(r.error, "assignee-mismatch")
+  assert.match(r.message, /wangwu/)
+  assert.match(r.message, /233151/)
+  assert.equal(sent.length, 0, "未确认不投 router")
+  assert.equal(new Book(stateFile).issue(`${repoCfg.repo}#33`)?.state, undefined, "未确认不落 handed")
+  // 无人认领的单：同样要二次确认
+  const r2 = await pickIssue(ctx, { repo: repoCfg.repo, number: 34 })
+  assert.equal(r2.ok, false)
+  assert.equal(r2.error, "assignee-mismatch")
+  assert.equal(sent.length, 0)
+  // 二次确认后放行：投 router、落 handed
+  const r3 = await pickIssue(ctx, { repo: repoCfg.repo, number: 33, confirm: true })
+  assert.equal(r3.ok, true)
+  assert.equal(r3.state, "handed")
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].json.issue.number, 33)
+  assert.equal(new Book(stateFile).issue(`${repoCfg.repo}#33`).state, "handed")
+})
+
+test("接单闸门：指派给我的单直接过；没配 pickup.me 时闸门关闭（兼容旧配置）", async () => {
+  const stateFile = tmpState()
+  const sent = []
+  const ctx = {
+    cfg: cfg({ stateFile }),
+    dryRun: true,
+    log: () => {},
+    gitea: { viewIssue: async (repo, n) => ({ ...issue(n), title: "我的单", labels: [], assignees: ["233151"], body: "正文" }) },
+    notifyRouter: async (envelope) => {
+      sent.push(envelope)
+      return { ok: true, action: "inbox", eventId: "evt-mine" }
+    },
+  }
+  const r = await pickIssue(ctx, { repo: repoCfg.repo, number: 35 })
+  assert.equal(r.ok, true)
+  assert.equal(r.state, "handed")
+  assert.equal(sent.length, 1)
+
+  const sent2 = []
+  const noMe = {
+    ...ctx,
+    cfg: cfg({ stateFile, pickup: { me: "" } }),
+    notifyRouter: async (envelope) => {
+      sent2.push(envelope)
+      return { ok: true, action: "inbox", eventId: "evt-nome" }
+    },
+  }
+  const r2 = await pickIssue(noMe, { repo: repoCfg.repo, number: 36 })
+  assert.equal(r2.ok, true, "没配 pickup.me 时不判指派人（老配置行为不变）")
+  assert.equal(sent2.length, 1)
 })
