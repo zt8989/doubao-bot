@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         teleagent 定时发送检查消息
 // @namespace    local.teleagent.heartbeat
-// @version      1.3.0
-// @description  agent 停止后延迟一段时间（默认5分钟）自动向 teleagent 发送一句话；发送前问 foreman 下次跑 hotfix 还是 sit（模板 跑{target}），问不到就用兜底消息
+// @version      1.4.0
+// @description  agent 停止后延迟一段时间（默认5分钟）自动向 teleagent 发送一句话（发送前问 foreman 要 hotfix/sit 目标）；检测到「任务已暂停」横幅立即自动发送「继续」恢复
 // @match        https://agent.teleai.com.cn/*
 // @run-at       document-idle
 // @grant        GM_getValue
@@ -168,7 +168,8 @@
         ''
       ).trim();
       if (/验证码|取消|停止|暂停|清空|上传|附件/.test(label)) continue;
-      if (!/^(发送|发送消息|运行|send|run|submit)$/i.test(label)) continue;
+      // 暂停态下发送按钮可能标为 继续
+      if (!/^(发送|发送消息|运行|继续|send|run|submit|resume)$/i.test(label)) continue;
       const bottom = el.getBoundingClientRect().bottom;
       if (bottom > bestBottom) {
         best = el;
@@ -309,8 +310,16 @@
 
   // ---------- 忙闲监视与倒计时 ----------
 
+  let pausedLive = false; // 实时暂停态缓存，供面板显示
+
   setInterval(() => {
     if (!cfg.enabled || sending) {
+      updatePanel();
+      return;
+    }
+    pausedLive = isLivePaused();
+    if (pausedLive) {
+      // 任务已暂停：由「自动继续」接管，心跳倒计时冻结，避免心跳消息顶掉恢复
       updatePanel();
       return;
     }
@@ -340,10 +349,100 @@
     updatePanel();
   }, 1000);
 
+  // ---------- 暂停自动继续（v1.4.0）----------
+
+  // 暂停横幅形如「任务已暂停，可发送“继续”恢复执行」。
+  // 「实时暂停」判定：横幅存在 + agent 非运行中 + 横幅之后没有新消息时间戳
+  // （历史里的旧横幅后面必然跟着用户回复和时间戳，不会误判）。
+  function isLivePaused() {
+    if (isAgentBusy()) return false;
+    const t = String(document.body.innerText || '');
+    const i = t.lastIndexOf('任务已暂停');
+    if (i < 0) return false;
+    if (t.slice(i, i + 24).indexOf('恢复执行') < 0) return false;
+    return !/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(t.slice(i + 24));
+  }
+
+  // 检测到暂停立即发一次「继续」；失败 30 秒重试，成功后横幅消失自然停手
+  let resuming = false;
+  let resumeBlockedUntil = 0;
+
+  async function sendResume() {
+    if (resuming || sending) return;
+    resuming = true;
+    let ok = false;
+    try {
+      if (!isLivePaused()) return; // 横幅已消失（人工处理过或已恢复）
+      const input0 = findInput();
+      if (!input0) {
+        log('未找到输入框，30秒后重试「继续」');
+        resumeBlockedUntil = Date.now() + 30000;
+        return;
+      }
+      const msg = '继续';
+      const input = findInput() || input0;
+      const existing = getInputText(input).trim();
+      if (existing && existing !== msg) {
+        // 用户正在输入，不抢输入框
+        log('输入框中有内容，跳过自动「继续」');
+        resumeBlockedUntil = Date.now() + 30000;
+        return;
+      }
+      if (!existing) {
+        if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
+          setNativeValue(input, msg);
+        } else {
+          setInputText(input, msg);
+        }
+        await sleep(600);
+        if (!getInputText(input).trim()) {
+          log('「继续」写入失败，30秒后重试');
+          resumeBlockedUntil = Date.now() + 30000;
+          return;
+        }
+      }
+      let btn = findRunButton();
+      if (btn && btn.disabled) {
+        pressEnter(input);
+        await sleep(1500);
+        btn = findRunButton();
+      }
+      if (!btn || btn.disabled) {
+        log('发送按钮不可用，30秒后重试「继续」');
+        resumeBlockedUntil = Date.now() + 30000;
+        return;
+      }
+      btn.click();
+      await sleep(2000);
+      const cleared = !getInputText(findInput() || input).trim();
+      if (cleared || isAgentBusy() || !isLivePaused()) {
+        ok = true;
+        log('检测到任务已暂停，已自动发送「继续」');
+      } else {
+        log('「继续」发送未生效，30秒后重试');
+        resumeBlockedUntil = Date.now() + 30000;
+      }
+    } finally {
+      resuming = false;
+      if (ok) {
+        pausedLive = false;
+        resumeBlockedUntil = Date.now() + 15000; // 成功后短暂冷却防重复
+      }
+      updatePanel();
+    }
+  }
+
+  setInterval(() => {
+    if (!cfg.enabled || sending || resuming) return;
+    if (Date.now() < resumeBlockedUntil) return;
+    if (isLivePaused()) sendResume();
+  }, 2000);
+
   // ---------- 悬浮面板 ----------
 
   const panel = document.createElement('div');
   panel.dataset.teleagentHbPanel = '1';
+  panel.dataset.teleagentHbVersion = GM_info.script.version; // 供外部验证安装版本
   panel.style.cssText = [
     'position:fixed',
     'right:16px',
@@ -423,6 +522,8 @@
   function updatePanel() {
     if (!cfg.enabled) {
       elStatus.textContent = '已暂停';
+    } else if (pausedLive) {
+      elStatus.textContent = '已暂停·自动继续';
     } else if (mode === 'delay') {
       elStatus.textContent = `停止后 ${fmt(remainingSec)}`;
     } else {
@@ -482,6 +583,7 @@
   // ---------- 油猴菜单 ----------
 
   GM_registerMenuCommand('立即发送一次', () => sendMessage());
+  GM_registerMenuCommand('发一次继续', () => sendResume());
   GM_registerMenuCommand('暂停 / 继续', () => togglePause());
   GM_registerMenuCommand('显示 / 收起面板', () => $('toggle').click());
 })();
