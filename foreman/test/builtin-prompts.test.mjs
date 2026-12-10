@@ -31,7 +31,8 @@ test("builtinAgentPromptPath：返回存在的岗位提示词绝对路径；未�
   const coderText = fs.readFileSync(builtinAgentPromptPath("coder"), "utf8")
   assert.match(coderText, /全量测试一律禁止/)
   assert.doesNotMatch(coderText, /任务包明确要求时才跑/)
-  assert.throws(() => builtinAgentPromptPath("nope"), /未知的智能体提示词/)
+  // 未知名字：报错给外置岗位指引（~/.foreman/agents/<名称>.md 即岗位，无白名单）
+  assert.throws(() => builtinAgentPromptPath("nope"), /role 只支持.*\.foreman.*agents/s)
 })
 
 test("builtinPrompt：router 提示词含 foreman 工作会话分配口径（与首句协议呼应）", () => {

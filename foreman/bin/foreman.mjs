@@ -61,11 +61,13 @@ const HELP = `foreman — 接单编排 + 常驻服务
   foreman issue comment <N> --repo R --body <正文>
   foreman issue close <N> --repo R
   foreman run   [--once] [--dry-run] [--repo <名字|owner/name>] [-c <配置>]    # 扫描可接工单，逐条投 router
-  foreman session open --role coder|reviewer|researcher|acceptance --issue <owner/repo>#<单号>
+  foreman session open --role <岗位名> --issue <owner/repo>#<单号>
                     --repo <worktree绝对路径> | --cwd <普通目录绝对路径>
                     --task-file <任务包绝对路径>
-                    # foreman 开独立编码/审查工作会话（yolo 不卡审批）；收工自动通知路由智能体
-                    # --cwd 给 reviewer/researcher/acceptance 场景用：直接指现成目录，不必建 worktree
+                    # foreman 开独立工作会话（yolo 不卡审批）；收工自动通知路由智能体
+                    # 岗位=提示词文件名：~/.foreman/agents/<岗位名>.md（外置，运行时可加），
+                    # 没有同名外置件时回落内置 coder/reviewer/researcher/acceptance
+                    # --cwd 给非 worktree 岗位用：直接指现成目录，不必建 worktree
   foreman steer <会话名|convId> --text <续说内容>
                     # 把审查意见等续说给既有工作会话（修复循环用），输入排队立即返回
   foreman orch show                    看每条编排会话绑了哪些工作会话、最近 steer 了什么
@@ -782,7 +784,7 @@ async function cmdSession(pos, flags) {
     if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
     return out({ ok: true, ...r })
   }
-  if (action !== "open") throw new Error("用法：foreman session open --role coder|reviewer|researcher|acceptance --issue <owner/repo>#<单号> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径>\n       foreman session archive <会话名|convId>")
+  if (action !== "open") throw new Error("用法：foreman session open --role <岗位名> --issue <owner/repo>#<单号> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径>\n       foreman session archive <会话名|convId>")
   const r = await callRaw(await resolvePort(cfg), {
     id: "cli", cmd: "session open",
     role: strFlag(flags.role) || "coder",

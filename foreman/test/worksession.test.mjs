@@ -38,7 +38,7 @@ test("openWorkSession：foreman 开会话，提示词装配岗位文件+任务�
   const r = await openWorkSession(ctx, { role: "coder", issue: "o/r#18", repo: repoDir, taskFile })
   assert.equal(r.ok, true)
   assert.equal(r.convId, "conv-work-1")
-  assert.match(r.name, /^foreman-编码-o-r-18-\d{4}$/)
+  assert.match(r.name, /^foreman-coder-o-r-18-\d{4}$/)
   assert.match(r.promptFile, /agents[\\/]coder\.md$/)
   // openNew：工作目录=worktree，noWait 后台跑
   assert.equal(opened.length, 1)
@@ -65,11 +65,11 @@ test("openWorkSession：reviewer 角色、自定义会话名", async () => {
   assert.equal(opened[0].name, "foreman-审查-自定义")
 })
 
-test("openWorkSession：researcher 调研角色，会话名前缀 foreman-调研", async () => {
+test("openWorkSession：researcher 角色，会话名前缀用提示词本名", async () => {
   const { ctx, repoDir, taskFile, opened } = fixture()
   const r = await openWorkSession(ctx, { role: "researcher", issue: "o/r#18", repo: repoDir, taskFile })
   assert.equal(r.ok, true)
-  assert.match(r.name, /^foreman-调研-o-r-18-\d{4}$/)
+  assert.match(r.name, /^foreman-researcher-o-r-18-\d{4}$/)
   assert.match(r.promptFile, /agents[\\/]researcher\.md$/)
   assert.match(opened[0].prompt, /researcher\.md/)
 })
@@ -80,7 +80,7 @@ test("openWorkSession：acceptance 验收角色，--cwd 指 sit 主仓目录", a
   fs.mkdirSync(mainCheckout)
   const r = await openWorkSession(ctx, { role: "acceptance", cwd: mainCheckout, taskFile })
   assert.equal(r.ok, true)
-  assert.match(r.name, /^foreman-验收-acceptance-\d+-\d+$/)
+  assert.match(r.name, /^foreman-acceptance-\d+-\d+$/)
   assert.match(r.promptFile, /agents[\\/]acceptance\.md$/)
   assert.equal(opened[0].repo, mainCheckout)
 })
@@ -91,7 +91,7 @@ test("openWorkSession：--cwd 普通目录开 reviewer（不要求 worktree，�
   fs.mkdirSync(plainDir)
   const r = await openWorkSession(ctx, { role: "reviewer", cwd: plainDir, taskFile })
   assert.equal(r.ok, true)
-  assert.match(r.name, /^foreman-审查-reviewer-\d+-\d+$/)
+  assert.match(r.name, /^foreman-reviewer-\d+-\d+$/)
   assert.equal(opened[0].repo, plainDir, "会话工作目录 = --cwd")
   assert.equal(r.repo, plainDir)
 })
@@ -126,7 +126,7 @@ test("openWorkSession：acceptance 串行守卫——已有验收在跑拒开并
   const { ctx, dir, taskFile } = fixture()
   const mainCheckout = path.join(dir, "main-checkout")
   fs.mkdirSync(mainCheckout)
-  // 预置一条在跑的验收 watch
+  // 预置一条在跑的验收 watch（旧命名前缀 foreman-验收-，守卫需兼容）
   new Book(ctx.cfg.stateFile).setWatch({ target: "conv-acc-1", name: "foreman-验收-acceptance-x", issueKey: null, repo: "", number: null, notifyTo: "", parent: "" })
   ctx.session.runningMap = async () => ({ "conv-acc-1": { running: true, title: "x", active: false } })
   await assert.rejects(
@@ -137,6 +137,27 @@ test("openWorkSession：acceptance 串行守卫——已有验收在跑拒开并
   ctx.session.runningMap = async () => ({})
   const r = await openWorkSession(ctx, { role: "acceptance", cwd: mainCheckout, taskFile })
   assert.equal(r.ok, true)
+})
+
+test("openWorkSession：外置岗位——~/.foreman/agents/<名称>.md 即岗位，会话名用本名", async () => {
+  const { ctx, dir, taskFile, opened } = fixture()
+  const mainCheckout = path.join(dir, "main-checkout")
+  fs.mkdirSync(mainCheckout)
+  const r = await openWorkSession(ctx, { role: "deliver", cwd: mainCheckout, taskFile })
+  assert.equal(r.ok, true)
+  assert.match(r.name, /^foreman-deliver-\d+-\d+$/)
+  assert.match(r.promptFile, /\.foreman[\\/]agents[\\/]deliver\.md$/)
+  assert.match(opened[0].prompt, /agents[\\/]deliver\.md/)
+  // watch 带角色，收工前置校验按未绑工单天然豁免
+  assert.equal(r.watch.role, "deliver")
+})
+
+test("openWorkSession：未知岗位报错给出外置岗位指引", async () => {
+  const { ctx, repoDir, taskFile } = fixture()
+  await assert.rejects(
+    () => openWorkSession(ctx, { role: "no-such-role", repo: repoDir, taskFile }),
+    /\.foreman[\\/]agents/,
+  )
 })
 
 test("session archive：命令面接 chat.archive，router 现役拒绝原样透传（#19）", async () => {

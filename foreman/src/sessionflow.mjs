@@ -605,7 +605,9 @@ export function cleanableIssues(book) {
 // 「首条消息分两段：读提示词 + 任务包」的契约），router 不用把大任务包塞进命令行。
 export async function openWorkSession(ctx, req = {}) {
   const role = String(req.role ?? "coder").trim()
-  if (!["coder", "reviewer", "researcher", "acceptance"].includes(role)) throw new Error("role 只支持 coder|reviewer|researcher|acceptance")
+  // 岗位解析即校验（2026-12-10 起）：内置四岗随代码走；~/.foreman/agents/<role>.md 为外置岗位，
+  // 扔一个 名称.md 进去就是新岗位，解析现读、服务免重启。解析失败在这里就抛，不开会话。
+  const promptFile = builtinPromptPath(role)
   const issueKey = String(req.issue ?? "").trim()
   const repoFlag = expandHome(String(req.repo ?? "").trim())
   const cwdFlag = expandHome(String(req.cwd ?? "").trim())
@@ -651,22 +653,24 @@ export async function openWorkSession(ctx, req = {}) {
     throw Object.assign(new Error("会话适配器没有 openNew，起不了工作会话"), { code: "no-session-adapter" })
   }
 
-  const promptFile = builtinPromptPath(role)
   const taskPackage = fs.readFileSync(taskFile, "utf8").trim()
   if (!taskPackage) throw new Error(`任务包文件是空的：${taskFile}`)
-  const verb = role === "coder" ? "编码" : role === "reviewer" ? "审查" : role === "acceptance" ? "验收" : "调研"
-  const slug = (issueKey || `${role}-${Date.now()}`).replace(/[^\w.-]+/g, "-")
+  const slug = issueKey ? issueKey.replace(/[^\w.-]+/g, "-") : String(Date.now())
   const pad = (n) => String(n).padStart(2, "0")
   const at = new Date()
   const stamp = `${pad(at.getHours())}${pad(at.getMinutes())}`
-  const name = String(req.name ?? "").trim() || `foreman-${verb}-${slug}-${stamp}`
+  // 会话名用提示词本名（role），不做中文动词映射（2026-12-10 用户拍板）：
+  // foreman-coder-…、foreman-deliver-…，岗位即 ~/.foreman/agents/ 下的 名称.md，无白名单。
+  const name = String(req.name ?? "").trim() || `foreman-${role}-${slug}-${stamp}`
 
   // 验收串行守卫（2026-12-09 规矩内建化，此前只靠路由自觉）：全量测试同一时刻只跑一个。
-  // 已有验收会话在跑（名字 foreman-验收- 前缀 + 载体侧 running）就拒开并报排队位，
+  // 已有验收会话在跑（名字 foreman-验收- 旧前缀 / foreman-acceptance- 新前缀 + 载体侧 running）
+  // 就拒开并报排队位，
   // 它收工的 task.update 会到路由，届时再派下一个——顺序仍由路由维护，foreman 只守闸。
   if (role === "acceptance" && typeof session.runningMap === "function") {
     const running = await session.runningMap().catch(() => ({}))
-    const liveAcceptance = (new Book(ctx.cfg.stateFile).watch ?? []).filter((w) => String(w?.name ?? "").startsWith("foreman-验收-") && running?.[String(w?.target ?? "")]?.running)
+    const isAcceptanceName = (n) => /^foreman-(验收|acceptance)-/.test(String(n ?? ""))
+    const liveAcceptance = (new Book(ctx.cfg.stateFile).watch ?? []).filter((w) => isAcceptanceName(w?.name) && running?.[String(w?.target ?? "")]?.running)
     if (liveAcceptance.length) {
       const first = liveAcceptance[0]
       throw new Error(`已有验收会话在跑：${first.name}（${first.target}）。验收全量同一时刻只跑一个，本次排队第 ${liveAcceptance.length}；等它收工的 task.update 到了再派。`)
@@ -697,6 +701,6 @@ export async function openWorkSession(ctx, req = {}) {
     role,
   })
   if (ctx.state?.watchers) ctx.state.watchers.set(convId, { ...saved, source: "work" })
-  ctx.log?.(`工作会话已开（${verb}）：${name} → ${convId}（已挂 watch，收工自动通知 router）`)
+  ctx.log?.(`工作会话已开（${role}）：${name} → ${convId}（已挂 watch，收工自动通知 router）`)
   return { ok: true, convId, name, role, promptFile, taskFile: taskFile, repo: repoDir, watch: saved }
 }

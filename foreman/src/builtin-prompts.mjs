@@ -5,6 +5,8 @@
 // zcode 载体下 router 用 foreman session open 开独立工作会话，把这里的绝对路径写进首句让子会话自读。
 // 每次调用都现读文件（进程内无缓存）：改 md 当场生效，服务免重启。
 import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 const FILES = {
@@ -40,14 +42,29 @@ export function builtinPrompt(lane = "dispatch") {
 
 // 子智能体岗位提示词的绝对路径：运行时算出（src/dist 各自成立），写进 router 首句
 // 让独立子会话自读——delivered 会话没有 --cwd，提示词引用必须绝对路径。
+//
+// 岗位解析（2026-12-10 用户拍板，取代「只认内置四岗」的硬编码白名单）：
+//   1) 固定文件夹 ~/.foreman/agents/<名称>.md 优先——外置岗位运行时可加，解析每次现读，服务免重启；
+//   2) 没有同名外置件时回落 dist 内置（coder/reviewer/researcher/acceptance，随代码同版本同评审）。
+// 内置岗位的提示词主本仍在 dist，固定文件夹不是运行时副本、不回灌内置：内置更新随发版走。
+export const AGENT_PROMPTS_DIR = path.join(os.homedir(), ".foreman", "agents")
+
 export function builtinAgentPromptPath(name = "coder") {
-  const file = AGENT_PROMPT_FILES[name]
-  if (!file) throw new Error(`未知的智能体提示词：${name}（可选：${Object.keys(AGENT_PROMPT_FILES).join("、")}）`)
-  const p = fileURLToPath(new URL(`./builtin/${file}`, import.meta.url))
-  let ok = false
-  try {
-    ok = fs.statSync(p).isFile()
-  } catch {}
-  if (!ok) throw new Error(`智能体提示词文件不存在：${file}（期望在 ${p}）`)
-  return p
+  const clean = String(name ?? "").trim()
+  if (!/^[\w][\w.-]*$/.test(clean)) {
+    throw new Error(`岗位名只允许字母数字与 . _ -（还要是文件名安全字符）：${clean || "（空）"}`)
+  }
+  const runtime = path.join(AGENT_PROMPTS_DIR, `${clean}.md`)
+  if (fs.existsSync(runtime)) return runtime
+  const file = AGENT_PROMPT_FILES[clean]
+  if (file) {
+    const p = fileURLToPath(new URL(`./builtin/${file}`, import.meta.url))
+    let ok = false
+    try {
+      ok = fs.statSync(p).isFile()
+    } catch {}
+    if (ok) return p
+    throw new Error(`智能体提示词文件不存在：${file}（期望在 ${p}）`)
+  }
+  throw new Error(`role 只支持：内置 coder|reviewer|researcher|acceptance，或把 ${clean}.md 放进 ${AGENT_PROMPTS_DIR}/ 成为外置岗位（没找到 ${runtime}）`)
 }
