@@ -11,7 +11,7 @@ export class ZcodeSessionAdapter {
     this.cfg = cfg
     this.log = log
     const ledger = String(z.ledger ?? "").trim() || defaultLedgerPath(cfg)
-    this.driver = new ZcodeHerdrDriver({ herdrBin: cfg.herdr?.bin ?? "herdr", bin: z.bin ?? "", tuiBin: z.tuiBin ?? "", mode: z.mode, fallbackDir: z.fallbackDir, cleanEnv: z.cleanEnv === true, ledger, log })
+    this.driver = new ZcodeHerdrDriver({ herdrBin: cfg.herdr?.bin ?? "herdr", bin: z.bin ?? "", tuiBin: z.tuiBin ?? "", mode: z.mode, fallbackDir: z.fallbackDir, socketPath: z.socketPath ?? "", cleanEnv: z.cleanEnv === true, ledger, log })
     this.capabilities = { singleInstance: false }
   }
 

@@ -514,7 +514,7 @@ test("配置：agent 只认 noop/dws/zcode，默认 noop，写错兜底 noop；z
   assert.equal(loadConfig(tmpConfig({ agent: "noop" })).agent, "noop")
   assert.equal(loadConfig(tmpConfig({ agent: "豆包" })).agent, "noop")
   const cfg = loadConfig(tmpConfig({ agent: "zcode" }))
-  assert.deepEqual(cfg.zcode, { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", cleanEnv: false })
+  assert.deepEqual(cfg.zcode, { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", socketPath: "", cleanEnv: false })
 })
 
 // ---- 活性上报（工单 #12）：exec 命令运行期间不再误报 idle ----

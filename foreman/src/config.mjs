@@ -34,7 +34,7 @@ export const DEFAULTS = {
   // mode 权限模式拼进 TUI 启动命令（默认 yolo，foreman 的会话要无人值守跑完，别停在权限确认）；
   // fallbackDir 会话没带 repo 时的兜底工作目录（无项目目录，绝不落 foreman 进程自己的 cwd）；
   // ledger 会话账本路径（留空放 stateFile 同目录的 zcode-sessions.json）。
-  zcode: { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "" },
+  zcode: { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", socketPath: "" },
   herdr: { bin: "herdr", enabled: true },
   // Gitea REST：baseUrl 用于控制台拼链接；令牌实际由 gitea 包按 ~/.foreman/gitea-token 解析。
   gitea: { baseUrl: "http://106.54.199.229:3000", tokenFile: "~/.foreman/gitea-token" },
@@ -628,6 +628,8 @@ export function loadConfig(explicit, env = process.env) {
   cfg.zcode.mode = zMode
   // 兜底工作目录：支持 ~；留空由 zcode 驱动用自己的无项目目录常量。
   cfg.zcode.fallbackDir = expandHome(String(cfg.zcode?.fallbackDir ?? "").trim())
+  // herdr server socket 显式指定（空=HERDR_SOCKET_PATH>默认会话，herdrcore 自解析）。
+  cfg.zcode.socketPath = expandHome(String(cfg.zcode?.socketPath ?? "").trim())
   // env -i 白名单起 TUI（#21）：掐断 herdr server 继承的用户 shell profile 变量
   // （AGENTSCOPE_MYSQL_URL 指真实 SIT 库、WINAI_FILE_* 等）。默认关，开了全局生效。
   cfg.zcode.cleanEnv = cfg.zcode?.cleanEnv === true

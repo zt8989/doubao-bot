@@ -25,6 +25,7 @@ import os from "node:os"
 import path from "node:path"
 import { exec, expandHome, extractJson, sleep } from "./util.mjs"
 import { ZcTranscript } from "./zctranscript.mjs"
+import { HerdrCoreClient, HerdrCoreError } from "./herdrcore.mjs"
 
 export class ZcodeError extends Error {
   constructor(message, extra = {}) {
@@ -350,11 +351,22 @@ const HERDR_ERRORS = {
 }
 
 export class ZcodeHerdrDriver extends ZcodeDriverBase {
-  constructor({ bin = "", herdrBin = "", tuiBin = "", ledger, mode = "yolo", fallbackDir = "", cleanEnv = false, log = () => {} } = {}) {
+  #coreFallbackAt = 0
+
+  constructor({ bin = "", herdrBin = "", tuiBin = "", ledger, mode = "yolo", fallbackDir = "", socketPath = "", cleanEnv = false, log = () => {} } = {}) {
     super({ ledger, log })
     this.herdr = resolveHerdrCommand(herdrBin)
     this.zcode = resolveZcodeCommand(bin)
     this.runtime = resolveZcodeRuntimeCjs(tuiBin, this.zcode)
+    // herdr server socket 客户端（feat/herdr-core）：热路径（状态/读屏/提交）优先走 socket，
+    // 不可用自动回落 CLI。冷路径（workspace create/启动注入/archive/doctor）仍走 CLI。
+    // 显式配置才启用（只认 zcode.socketPath；不看 HERDR_SOCKET_PATH 环境变量——foreman 自己
+    // 也常跑在 herdr pane 里，环境带着注入的 socket，会劫持测试与嵌套场景）。
+    // 未启用时 this.core = null，全部热路径直接走 CLI。
+    this.core = String(socketPath ?? "").trim()
+      ? new HerdrCoreClient({ socketPath, log: (...a) => this.log?.(...a) })
+      : null
+    this.#coreFallbackAt = 0
     // 权限模式拼进 TUI 启动命令（--mode 是「本次启动生效」旗标，不动 zcode 全局设置）。
     this.mode = String(mode ?? "").trim() || "yolo"
     // env -i 白名单起 TUI（配置 zcode.cleanEnv=true 全局生效；单会话可用 openNew 的 cleanEnv 覆盖）。
@@ -473,13 +485,50 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   }
 
   // agent 状态 + 状态迁移序号（插件每次 idle/working/blocked 迁移都会推高 seq，做完成判定用）。
+  // 优先走 herdr socket（feat/herdr-core）；socket 不可用回落 CLI，server 的真实答案（如
+  // agent_not_found）照原样上抛，不因降级改变语义。
   async #agentState(paneId) {
+    if (this.core) {
+      try {
+        const a = await this.core.agentGet(paneId)
+        if (!a) return { status: "", seq: 0 }
+        return { status: String(a.agent_status ?? ""), seq: Number(a.state_change_seq ?? 0) }
+      } catch (e) {
+        if (e instanceof HerdrCoreError && e.code === "herdr_core_unavailable") {
+          this.#logCoreFallback(`agent get：${e.message}`)
+        } else {
+          throw e
+        }
+      }
+    }
     const parsed = await this.#json(["agent", "get", paneId], { timeout: 30000 })
     const a = parsed?.result?.agent ?? {}
     return { status: String(a.agent_status ?? ""), seq: Number(a.state_change_seq ?? 0) }
   }
 
+  // socket 降级日志：一分钟最多一条，防止 server 挂掉时刷屏。
+  #logCoreFallback(reason) {
+    const now = Date.now()
+    if (now - this.#coreFallbackAt < 60000) return
+    this.#coreFallbackAt = now
+    this.log?.(`herdr socket 不可用，回落 CLI（${reason}）`)
+  }
+
   async #readPane(paneId, lines = 120) {
+    if (this.core) {
+      try {
+        // pane.read 对「尚未注册 agent 的 pane」也可用（#waitReady 出生画面轮询依赖这一点），
+        // 所以读屏不用 agent.read 而用 pane 级方法。
+        const r = await this.core.call("pane.read", { pane_id: paneId, source: "recent", lines, format: "text" }, { timeoutMs: 30000 })
+        return String(r?.read?.text ?? r?.text ?? "")
+      } catch (e) {
+        if (e instanceof HerdrCoreError && e.code === "herdr_core_unavailable") {
+          this.#logCoreFallback(`pane read：${e.message}`)
+        } else {
+          throw e
+        }
+      }
+    }
     const r = await exec(this.herdr.cmd, [...this.herdr.baseArgs, "pane", "read", paneId, "--source", "recent", "--lines", String(lines)], { timeout: 30000 })
     return String(r.stdout ?? "")
   }
@@ -497,9 +546,9 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     }
   }
 
-  // 提交 prompt：pane run = 原子「粘贴文本 + 回车」。超长转临时文件让 agent 自己读。
+  // 提交 prompt：优先 herdr socket 的 agent.prompt（server 原子提交 + blocked 拒发内建），
+  // 不可用回落 CLI pane run（原子「粘贴文本 + 回车」）。超长转临时文件让 agent 自己读。
   async #submit(entry, prompt) {
-    await this.#assertDeliverable(entry)
     const text = String(prompt ?? "")
     let body = text
     let scratch = null
@@ -509,6 +558,26 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       // 指路文件：TUI 的 cwd 在 repo 里，绝对路径直读。
       body = `请先完整阅读文件 ${scratch} 中的全部指令，然后严格按其内容执行；完成后可以删除该文件。`
     }
+    if (this.core) {
+      try {
+        await this.core.agentPrompt(entry.paneId, body, { timeoutMs: 60000 })
+        if (scratch) entry.scratchFile = scratch
+        return
+      } catch (e) {
+        if (e.code === "agent_blocked") {
+          throw new ZcodeError(`${HERDR_ERRORS.agent_blocked}（pane ${entry.paneId} server 拒发）`, { code: "agent_blocked" })
+        }
+        if (e instanceof HerdrCoreError && e.code !== "herdr_core_unavailable") {
+          // server 的真实拒绝：pane 上没有注册 agent = agent_gone，其余照原样上抛。
+          if (/agent_not_found|not found/i.test(String(e.message ?? ""))) {
+            throw new ZcodeError(HERDR_ERRORS.agent_gone, { code: "agent_gone" })
+          }
+          throw e
+        }
+        this.#logCoreFallback(`submit：${e.message}`)
+      }
+    }
+    await this.#assertDeliverable(entry)
     await this.#h(["pane", "run", entry.paneId, body], { lenient: true, timeout: 60000 })
     if (scratch) {
       // 不立刻删：agent 要读它；由轮次收尾时清理。
@@ -919,10 +988,23 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   async runningMap() {
     // pane → 状态一次拿全；pane 消失按没在跑算（条目仍在 map，watch 的 gone 语义是「不在 map」）。
     let states = {}
-    try {
-      const parsed = await this.#json(["agent", "list"], { timeout: 30000 })
-      for (const a of parsed?.result?.agents ?? []) states[a.pane_id] = String(a.agent_status ?? "")
-    } catch {}
+    if (this.core) {
+      try {
+        const agents = await this.core.agentList()
+        for (const a of agents) states[a.pane_id] = String(a.agent_status ?? "")
+      } catch (e) {
+        if (e instanceof HerdrCoreError && e.code === "herdr_core_unavailable") {
+          this.#logCoreFallback(`agent list：${e.message}`)
+        }
+      }
+    }
+    if (!Object.keys(states).length) {
+      // 未启用 socket 或 socket 侧没给出清单：回落 CLI agent list
+      try {
+        const parsed = await this.#json(["agent", "list"], { timeout: 30000 })
+        for (const a of parsed?.result?.agents ?? []) states[a.pane_id] = String(a.agent_status ?? "")
+      } catch {}
+    }
     const entries = Object.values(this.ledger.data.sessions)
     const tracked = (entry) => this.blocking.has(entry.key) || this.pollers.has(entry.key) || this.queued.has(entry.key)
     // 批量轮次真值（2026-12-10）：db 先行，单查询防 N 次 sqlite3——失败轮不在跑、开着=在跑，

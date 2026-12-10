@@ -1,0 +1,276 @@
+// herdr server socket API 客户端（feat/herdr-core，2026-12-10）：
+// 直连 ~/.config/herdr/herdr.sock 的「新行分隔 JSON」协议，替代高频 spawn herdr CLI。
+//
+// 协议要点（herdr 0.9.5 socket-api 文档 + 本机实测）：
+//   · 请求 {"id","method","params"}，一行一条；响应回显同 id，{"id","result"} 或 {"id","error":{"code","message"}}
+//   · ping → {"result":{"type":"pong","version","protocol","capabilities"}}
+//   · agent.list / agent.get(target) / agent.read(target,source,lines,format)
+//   · agent.prompt(target,text[,wait]) —— 原子提交；agent 处于 blocked 时回 error code=agent_blocked 不发输入
+//   · agent.wait(target,until,timeout_ms) —— server 侧事件驱动等待
+//   · session.snapshot —— 一次性全量对账
+//   · events.subscribe(subscriptions) —— 独立连接：首行 ack，此后推送事件帧；
+//     溢出回 error code=events_lost 并断开，恢复=重订阅 + session.snapshot 对账
+//   · 连接语义：普通 RPC 一个连接只服务一个请求，服务端响应后即关闭该连接（2026-12-10 实测）
+//
+// 停用/降级：socket 不存在、连接失败、协议错都抛 code="herdr_core_unavailable"，
+// 调用方（zcodedrv 热路径）据此回落 herdr CLI，无需开关。
+import fs from "node:fs"
+import net from "node:net"
+import os from "node:os"
+import path from "node:path"
+import { expandHome } from "./util.mjs"
+
+export class HerdrCoreError extends Error {
+  constructor(message, extra = {}) {
+    super(message)
+    this.code = extra.code ?? "herdr_core_unavailable"
+    this.details = extra.details ?? {}
+  }
+}
+
+// socket 路径解析：显式传入 > HERDR_SOCKET_PATH > HERDR_SESSION > 默认会话。
+export function resolveSocketPath(explicit = "") {
+  const envExplicit = String(process.env.HERDR_SOCKET_PATH ?? "").trim()
+  const chosen = String(explicit ?? "").trim() || envExplicit
+  if (chosen) return expandHome(chosen)
+  const session = String(process.env.HERDR_SESSION ?? "").trim()
+  if (session) return expandHome(`~/.config/herdr/sessions/${session}/herdr.sock`)
+  return expandHome("~/.config/herdr/herdr.sock")
+}
+
+const CONNECT_TIMEOUT_MS = 5000
+const RECONNECT_BASE_MS = 250
+
+export class HerdrCoreClient {
+  constructor({ socketPath = "", log = () => {} } = {}) {
+    this.socketPathExplicit = String(socketPath ?? "").trim()
+    this.log = log
+    this.seq = 0
+    this.failingUntil = 0 // 连续失败后的短暂熔断窗口，免得每轮 poll 都白连一次
+    this.activeSubs = new Set() // 存活的事件订阅（各自持独立长连接）
+  }
+
+  #path() {
+    return resolveSocketPath(this.socketPathExplicit)
+  }
+
+  available() {
+    try {
+      return fs.existsSync(this.#path())
+    } catch {
+      return false
+    }
+  }
+
+  #fail(message, code = "herdr_core_unavailable", details = {}) {
+    return new HerdrCoreError(`herdr socket：${message}`, { code, details })
+  }
+
+  #trip() {
+    this.failingUntil = Date.now() + RECONNECT_BASE_MS + Math.floor(Math.random() * RECONNECT_BASE_MS)
+  }
+
+  // 单次 RPC = 一条独立连接（服务端响应后即关连接）。连接开销仍远低于 spawn 一个 CLI 进程。
+  async call(method, params = {}, { timeoutMs = 15000 } = {}) {
+    const now = Date.now()
+    if (now < this.failingUntil) {
+      throw this.#fail(`熔断窗口内（${Math.ceil((this.failingUntil - now) / 1000)}s 后重试）`)
+    }
+    const p = this.#path()
+    if (!p || !fs.existsSync(p)) {
+      this.#trip()
+      throw this.#fail(`socket 不存在：${p || "（未解析到）"}`)
+    }
+    const id = `fc_${++this.seq}_${Date.now()}`
+    return await new Promise((resolve, reject) => {
+      let settled = false
+      let buffer = ""
+      const socket = net.connect(p)
+      const done = (fn, arg) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        socket.removeAllListeners()
+        try {
+          socket.destroy()
+        } catch {}
+        fn(arg)
+      }
+      const timer = setTimeout(() => {
+        this.#trip()
+        done(reject, this.#fail(`${method} 超时（${timeoutMs}ms）`))
+      }, timeoutMs)
+      socket.once("connect", () => {
+        socket.write(`${JSON.stringify({ id, method, params })}\n`)
+      })
+      socket.on("data", (chunk) => {
+        buffer += chunk.toString("utf8")
+        let idx
+        while ((idx = buffer.indexOf("\n")) >= 0 && !settled) {
+          const line = buffer.slice(0, idx).trim()
+          buffer = buffer.slice(idx + 1)
+          if (!line) continue
+          let msg
+          try {
+            msg = JSON.parse(line)
+          } catch {
+            continue // 噪声行丢弃，等服务端关连接
+          }
+          if (msg.id !== id) continue
+          if (msg.error) {
+            const err = msg.error ?? {}
+            done(reject, new HerdrCoreError(String(err.message ?? "herdr socket 返回 error"), {
+              code: String(err.code ?? "herdr_core_error"),
+              details: err,
+            }))
+          } else {
+            done(resolve, msg.result ?? {})
+          }
+          return
+        }
+      })
+      socket.once("error", (e) => {
+        this.#trip()
+        done(reject, this.#fail(`连接失败：${e.message}`))
+      })
+      socket.once("close", () => {
+        if (!settled) {
+          this.#trip()
+          done(reject, this.#fail(`${method}：连接在响应前被关闭`))
+        }
+      })
+    })
+  }
+
+  async ping() {
+    const r = await this.call("ping", {}, { timeoutMs: 5000 })
+    return r?.type === "pong" ? r : null
+  }
+
+  async agentList() {
+    const r = await this.call("agent.list", {})
+    return Array.isArray(r?.agents) ? r.agents : []
+  }
+
+  async agentGet(target) {
+    const r = await this.call("agent.get", { target })
+    return r?.agent ?? null
+  }
+
+  // 屏幕读取：与 CLI `pane read --source recent --lines N` 对齐，返回纯文本。
+  // 响应形状实测：{"type":"pane_read","read":{pane_id,...,"text"}}
+  async agentRead(target, { source = "recent", lines = 120, format = "text" } = {}) {
+    const r = await this.call("agent.read", { target, source, lines, format })
+    return String(r?.read?.text ?? r?.text ?? r?.content ?? (typeof r === "string" ? r : ""))
+  }
+
+  // 原子提交：agent 处于 blocked 时 server 回 error code=agent_blocked，不投输入。
+  async agentPrompt(target, text, { wait = undefined, timeoutMs = 60000 } = {}) {
+    const params = { target, text }
+    if (wait) params.wait = wait
+    return await this.call("agent.prompt", params, { timeoutMs })
+  }
+
+  async agentWait(target, { until = "done", timeoutMs = 60000 } = {}) {
+    return await this.call("agent.wait", { target, until, timeout_ms: timeoutMs }, { timeoutMs: timeoutMs + 5000 })
+  }
+
+  async sendKeys(target, keys) {
+    return await this.call("agent.send_keys", { target, keys }, { timeoutMs: 10000 })
+  }
+
+  async sessionSnapshot() {
+    return await this.call("session.snapshot", {}, { timeoutMs: 20000 })
+  }
+
+  // 事件订阅：独立长连接。ack 帧确认后推送事件帧走 onEvent；
+  // events_lost / 连接断开 → 调 onLost（调用方重订阅并做 snapshot 对账）。
+  subscribe(subscriptions, { onEvent = () => {}, onLost = () => {}, ackTimeoutMs = 10000 } = {}) {
+    const subId = `sub_${++this.seq}_${Date.now()}`
+    const sub = { subscriptions, onEvent, onLost, id: subId, closed: false }
+    this.activeSubs.add(sub)
+    ;(async () => {
+      try {
+        const p = this.#path()
+        if (!p || !fs.existsSync(p)) throw this.#fail(`socket 不存在：${p || "（未解析到）"}`)
+        const subSock = net.connect(p)
+        subSock.setNoDelay(true)
+        let buffer = ""
+        let acked = false
+        const ackTimer = setTimeout(() => {
+          if (!acked) this.#lose(sub, subSock, "订阅 ack 超时")
+        }, ackTimeoutMs)
+        subSock.on("data", (chunk) => {
+          buffer += chunk.toString("utf8")
+          let idx
+          while ((idx = buffer.indexOf("\n")) >= 0 && !sub.closed) {
+            const line = buffer.slice(0, idx).trim()
+            buffer = buffer.slice(idx + 1)
+            if (!line) continue
+            let msg
+            try {
+              msg = JSON.parse(line)
+            } catch {
+              continue
+            }
+            if (!acked) {
+              acked = true
+              clearTimeout(ackTimer)
+              if (msg.error) {
+                const err = msg.error ?? {}
+                // events_lost：server 溢出断开订阅——按文档口径重订阅 + 对账。
+                this.#lose(sub, subSock, String(err.code ?? "events_lost"))
+                return
+              }
+              try {
+                sub.onEvent({ kind: "subscribed", detail: msg.result ?? msg })
+              } catch {}
+              continue
+            }
+            try {
+              sub.onEvent(msg)
+            } catch (e) {
+              this.log?.(`herdr socket 事件回调异常：${e.message}`)
+            }
+          }
+        })
+        subSock.on("error", () => this.#lose(sub, subSock, "订阅连接错误"))
+        subSock.on("close", () => {
+          if (!sub.closed) this.#lose(sub, subSock, "订阅连接关闭")
+        })
+        subSock.write(`${JSON.stringify({ id: subId, method: "events.subscribe", params: { subscriptions } })}\n`)
+        sub.close = () => {
+          sub.closed = true
+          this.activeSubs.delete(sub)
+          try {
+            subSock.destroy()
+          } catch {}
+        }
+      } catch (e) {
+        this.activeSubs.delete(sub)
+        onLost(e)
+      }
+    })()
+    return sub
+  }
+
+  #lose(sub, sock, reason) {
+    try {
+      sock.destroy()
+    } catch {}
+    if (!sub.closed) {
+      sub.closed = true
+      this.activeSubs.delete(sub)
+      try {
+        sub.onLost(new HerdrCoreError(`herdr 订阅断开：${reason}`, { code: "subscription_lost" }))
+      } catch {}
+    }
+  }
+
+  close() {
+    for (const sub of this.activeSubs) {
+      sub.closed = true
+    }
+    this.activeSubs.clear()
+  }
+}
