@@ -5,6 +5,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawn } from "node:child_process"
 import { expandHome, parseArgs, sleep, truthy } from "../src/util.mjs"
+import { listAgentPrompts } from "../src/builtin-prompts.mjs"
 
 const strFlag = (v) => (v === undefined || v === null || v === true || v === false ? "" : String(v))
 // 优雅关闭的强退上限：close() 挂死时强制 exit 1，launchd（KeepAlive 非零拉起）据此自愈。
@@ -61,6 +62,7 @@ const HELP = `foreman — 接单编排 + 常驻服务
   foreman issue comment <N> --repo R --body <正文>
   foreman issue close <N> --repo R
   foreman run   [--once] [--dry-run] [--repo <名字|owner/name>] [-c <配置>]    # 扫描可接工单，逐条投 router
+  foreman roles                         列出全部岗位：内置四岗 + ~/.foreman/agents/ 外置（<名称>.md 即岗位）
   foreman session open --role <岗位名> --issue <owner/repo>#<单号>
                     --repo <worktree绝对路径> | --cwd <普通目录绝对路径>
                     --task-file <任务包绝对路径>
@@ -249,6 +251,20 @@ async function cmdPing(pos, flags) {
   const cfg = loadConfig(flags.config)
   const r = await callRaw(resolveTarget(cfg), { id: "cli", cmd: "ping" }, 3000)
   out({ ok: true, ...r })
+}
+
+// foreman roles：列出全部可用岗位（内置四岗 + ~/.foreman/agents/ 外置）。
+// 纯本地文件扫描，不经服务——serve 没起也能列；解析口径与本文件夹优先一致。
+async function cmdRoles(_pos, flags) {
+  const prompts = listAgentPrompts()
+  const external = prompts.filter((p) => p.source === "external")
+  const builtin = prompts.filter((p) => p.source === "builtin")
+  console.log(`岗位清单（内置 ${builtin.length} / 外置 ${external.length}）：`)
+  for (const p of prompts) {
+    const tag = p.source === "external" ? (p.overrides ? "外置（覆盖同名内置）" : "外置") : "内置"
+    console.log(`  ${p.name.padEnd(14)} ${tag.padEnd(14)} ${p.path}`)
+  }
+  out({ ok: true, prompts })
 }
 
 // foreman stop：收口在跑的服务（rpc stop → close → serve 进程自行退出）。
@@ -1033,6 +1049,8 @@ async function main() {
       return cmdStop(pos, flags)
     case "ping":
       return cmdPing(pos, flags)
+    case "roles":
+      return cmdRoles(pos, flags)
     case "status":
       return cmdStatus(pos, flags)
     case "watch":

@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
-import { builtinAgentPromptPath, builtinPrompt } from "../src/builtin-prompts.mjs"
+import { builtinAgentPromptPath, builtinPrompt, listAgentPrompts } from "../src/builtin-prompts.mjs"
 
 test("builtinAgentPromptPath：返回存在的岗位提示词绝对路径；未知名字报错", () => {
   for (const name of ["coder", "reviewer", "researcher", "acceptance"]) {
@@ -33,6 +33,24 @@ test("builtinAgentPromptPath：返回存在的岗位提示词绝对路径；未�
   assert.doesNotMatch(coderText, /任务包明确要求时才跑/)
   // 未知名字：报错给外置岗位指引（~/.foreman/agents/<名称>.md 即岗位，无白名单）
   assert.throws(() => builtinAgentPromptPath("nope"), /role 只支持.*\.foreman.*agents/s)
+})
+
+test("listAgentPrompts：内置四岗 + 外置全量可见，README 不算岗位", () => {
+  const list = listAgentPrompts()
+  const names = list.map((p) => p.name)
+  // 内置四岗全在
+  for (const n of ["coder", "reviewer", "researcher", "acceptance"]) assert.ok(names.includes(n), `应有内置 ${n}`)
+  // 外置 deliver 在且路径指向固定文件夹
+  const deliver = list.find((p) => p.name === "deliver")
+  assert.ok(deliver, "应有外置 deliver")
+  assert.equal(deliver.source, "external")
+  assert.match(deliver.path, /\.foreman[\\/]agents[\\/]deliver\.md$/)
+  // README 不进清单
+  assert.ok(!names.includes("README"), "README 不算岗位")
+  // 无重名
+  assert.equal(new Set(names).size, names.length, "岗位名不应重复")
+  // 路径都存在
+  for (const p of list) assert.ok(fs.existsSync(p.path), `文件应存在：${p.path}`)
 })
 
 test("builtinPrompt：router 提示词含 foreman 工作会话分配口径（与首句协议呼应）", () => {

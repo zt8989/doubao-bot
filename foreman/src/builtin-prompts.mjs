@@ -68,3 +68,32 @@ export function builtinAgentPromptPath(name = "coder") {
   }
   throw new Error(`role 只支持：内置 coder|reviewer|researcher|acceptance，或把 ${clean}.md 放进 ${AGENT_PROMPTS_DIR}/ 成为外置岗位（没找到 ${runtime}）`)
 }
+
+// 岗位清单：外置（~/.foreman/agents/<名称>.md，README 除外）+ 内置四岗。
+// 同名时外置生效（解析口径外置优先），该内置标 overrides 标记仍列出——roles 命令全量可见。
+export function listAgentPrompts() {
+  const out = []
+  const external = new Set()
+  let entries = []
+  try {
+    entries = fs.readdirSync(AGENT_PROMPTS_DIR)
+  } catch {}
+  for (const e of entries) {
+    if (!e.endsWith(".md") || /^readme\.md$/i.test(e)) continue
+    const p = path.join(AGENT_PROMPTS_DIR, e)
+    let ok = false
+    try {
+      ok = fs.statSync(p).isFile()
+    } catch {}
+    if (!ok) continue
+    const name = e.slice(0, -3)
+    external.add(name)
+    out.push({ name, source: "external", path: p, overrides: Boolean(AGENT_PROMPT_FILES[name]) })
+  }
+  for (const name of Object.keys(AGENT_PROMPT_FILES)) {
+    if (external.has(name)) continue
+    const p = builtinAgentPromptPath(name)
+    out.push({ name, source: "builtin", path: p, overrides: false })
+  }
+  return out.sort((a, b) => (a.source === b.source ? a.name.localeCompare(b.name) : a.source === "external" ? -1 : 1))
+}
