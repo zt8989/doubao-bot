@@ -516,7 +516,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   // herdr 事件 feed：pane.agent_status_changed 推送 → 更新 #agentCache + 触发回调。
   #startFeed() {
     this.core.ensureEventFeed({
-      subscriptions: [{ type: "pane.agent_status_changed" }, { type: "pane.closed" }],
+      subscriptions: this.#feedSubsFor(),
       onEvent: (e) => {
         const paneId = String(e.pane_id ?? "")
         if (!paneId) return
@@ -535,6 +535,28 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
         this.#agentCache.clear()
       },
     })
+  }
+
+  // 订阅清单：agent 状态按 pane 订阅（server 不收全局通配，缺 pane_id 直接 invalid_request），
+  // pane.closed 可全局收（清缓存用）。
+  #feedSubsFor() {
+    const ids = Object.values(this.ledger.data.sessions)
+      .map((e) => String(e.paneId ?? "").trim())
+      .filter(Boolean)
+    return [
+      ...ids.map((id) => ({ type: "pane.agent_status_changed", pane_id: id })),
+      { type: "pane.closed" },
+    ]
+  }
+
+  // 新 pane 建立后刷新订阅清单：踢掉当前 feed 连接，重连循环立即用新清单重订阅（亚秒级）。
+  #refreshFeedSubs() {
+    const feed = this.core?.feed
+    if (!feed) return
+    feed.subscriptions = this.#feedSubsFor()
+    try {
+      feed.sock?.destroy()
+    } catch {}
   }
 
   // 注册 agent 状态变化回调（socket 事件推送驱动；未启用 socket 时不会被调用）。
@@ -879,6 +901,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     const { workspaceId, paneId } = this.#handles(parsed)
     if (!paneId) throw new ZcodeError(`herdr workspace create 没返回 pane id：${JSON.stringify(parsed).slice(-300)}`)
     this.tuiLog = path.join(path.dirname(this.ledger.file || "state.json"), `tui-${paneId.replace(/[^A-Za-z0-9]/g, "_")}.log`)
+    this.#refreshFeedSubs() // 新 pane 入列：feed 重订阅把它的状态事件也收进来
     await this.#h(["pane", "run", paneId, this.#launchCommand(paneId, this.tuiLog, { cleanEnv: cleanEnv || this.cleanEnv === true })], { lenient: true, timeout: 60000 })
     // 顺序不能反：先等 TUI 主屏，再注册 agent（注册后才能开始 agent get 轮询，见 #waitReady 注释）。
     await this.#waitReady(paneId)
