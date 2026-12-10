@@ -24,6 +24,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { exec, expandHome, extractJson, sleep } from "./util.mjs"
+import { ZcTranscript } from "./zctranscript.mjs"
 
 export class ZcodeError extends Error {
   constructor(message, extra = {}) {
@@ -260,6 +261,9 @@ class ZcodeDriverBase {
     this.chains = new Map()
     // 后台 exec 探活缓存：paneId → { at, active }（工单 #12，见 #backgroundProbe）。
     this.bgProbes = new Map()
+    // zcode 会话库只读源：轮次状态权威（2026-12-10 真值改造，见 isRunning/#turnState 注释）。
+    this.zc = new ZcTranscript({})
+    this.adopted = new Map() // 保守认领缓存：entry.key → sessionId
     this.seq = 0
   }
 
@@ -854,15 +858,59 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
 
   async status(target) {
     const entry = this.ledger.entry(target)
-    return this.statusShape(entry, await this.isRunning(entry))
+    const running = await this.isRunning(entry)
+    const shape = this.statusShape(entry, running)
+    // 失败轮把 db 里的中断错误带上：phaseOf→failed→watch 走 Turn failed 链（自动续跑/需人工介入）。
+    // finalText 为空时 service 用 status.error 兜底出「这一轮失败：…」。
+    const turn = await this.#turnState(entry)
+    if (turn.failed && shape.status !== "error") {
+      shape.status = "error"
+      shape.error = String(turn.error ?? "轮次中断（Turn failed）")
+    }
+    return shape
   }
 
-  // 在跑判定（工单 #12 活性修正）：进程内跟踪链 > pane 真值（插件上报）> 后台 exec 探活。
-  // 旧口径 `entry.status !== "running" 就不算跑` 有两个洞：turn 一结束（账本落 done）,
-  // pane 后续再进 working 也看不见；agent get 抖一下报空也算 idle——都会误报 finished。
+  // 轮次真值（2026-12-10 用户拍板）：watch 的轮次状态只认 zcode 会话库。
+  // Turn failed 后 herdr 插件可能长期报 working（2026-12-10 #736 编码两次断流都卡在 running，
+  // 通知到不了路由）——db 的最后一发消息才是权威。账本缺 sessionId 的条目做一次保守认领：
+  // 目录 + 打开时间窗内恰好一条会话才认（认领错会话的轮次状态比查不到更糟），结果进程内缓存。
+  async #turnState(entry) {
+    let sid = String(entry?.sessionId ?? "").trim()
+    if (!sid && entry?.paneId) {
+      sid = this.adopted.get(entry.key) ?? (await this.#adoptSessionId(entry).catch(() => ""))
+      if (sid) this.adopted.set(entry.key, sid)
+    }
+    if (!sid) return { unknown: true }
+    return this.zc.turnState(sid).catch(() => ({ unknown: true }))
+  }
+
+  // 保守认领：目录归一 + [打开时间-60s, ∞) 窗口内恰好一条会话才返回它的 id。
+  async #adoptSessionId(entry) {
+    const dir = String(entry?.cwd ?? "").trim()
+    if (!dir || !this.zc.available()) return ""
+    let real = dir
+    try {
+      real = fs.realpathSync(real)
+    } catch {}
+    const escd = real.replace(/'/g, "''")
+    const since = Math.max(0, Number(entry?.updatedAt ?? 0) - 60_000)
+    const r = await exec("sqlite3", ["-readonly", this.zc.dbPath,
+      `SELECT id FROM session WHERE directory='${escd}' AND time_created>=${since}`], { timeout: 10000 })
+    const ids = String(r.stdout ?? "").split("\n").map((x) => x.trim()).filter(Boolean)
+    return ids.length === 1 ? ids[0] : ""
+  }
+
+  // 在跑判定（工单 #12 活性修正 + 2026-12-10 真值改造）：进程内跟踪链 > zcode 会话库轮次状态 >
+  // herdr 插件状态（仅 db 不可用时兜底）。db 三态：开着=在跑；失败轮=不在跑（status() 带 error）；
+  // 收轮只补 db 看不到的后台 exec（run_in_background 的长任务还在跑的 pane 别报收工）。
   async isRunning(entry) {
     if (this.blocking.has(entry.key) || this.pollers.has(entry.key) || this.queued.has(entry.key)) return true
     if (!entry.paneId) return entry.status === "running" // 还在建 workspace/pane，算跑着
+    const turn = await this.#turnState(entry)
+    if (turn.running) return true
+    if (turn.failed) return false
+    if (turn.finished) return this.#backgroundProbe(entry.paneId)
+    // db 不可用（无 sessionId/库缺失/查询失败）：回落 herdr 插件状态（旧口径）
     const { status: st } = await this.#agentState(entry.paneId).catch(() => ({ status: "" }))
     if (st === "working" || st === "blocked") return true
     return this.#backgroundProbe(entry.paneId)
@@ -877,13 +925,25 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     } catch {}
     const entries = Object.values(this.ledger.data.sessions)
     const tracked = (entry) => this.blocking.has(entry.key) || this.pollers.has(entry.key) || this.queued.has(entry.key)
-    // 后台 exec 探活（工单 #12）：插件在 turn 结束（Stop hook）就报 idle，但
-    // run_in_background 的长命令还在 pane 里跑（zcode 前台命令有上限，长测试必然走后台）。
-    // TUI 会在 Activity 区渲染「N in background」——插件报空闲的 pane 补一次屏幕探活，
-    // 别把「turn 空闲、exec 在跑」误报成 idle（2026-12-07 工单 653 的误判根因）。
+    // 批量轮次真值（2026-12-10）：db 先行，单查询防 N 次 sqlite3——失败轮不在跑、开着=在跑，
+    // herdr 插件的 working 只在 db 不可用（unknown）时才采信（Turn failed 后它可能长期报 working）。
+    let turns = {}
+    try {
+      turns = await this.zc.turnStates(entries.map((e) => String(e.sessionId ?? "").trim()).filter(Boolean))
+    } catch {}
+    // 后台 exec 探活（工单 #12）：轮已收的 pane 仍可能挂着 run_in_background 的长命令
+    // （zcode 前台命令有上限，长测试必然走后台），TUI 在 Activity 区渲染「N in background」。
+    // 探谁：db 判收轮的 pane（不看插件状态——它可能陈旧）；db unknown 且插件报空闲的 pane（旧口径）。
+    // failed 轮不探——失败即收，别让残留探活把失败轮又报回 running。
     const probePaneIds = new Set(
       entries
-        .filter((entry) => entry.paneId && !tracked(entry) && !["working", "blocked"].includes(states[entry.paneId] ?? ""))
+        .filter((entry) => {
+          if (!entry.paneId || tracked(entry)) return false
+          const turn = turns[String(entry.sessionId ?? "").trim()] ?? { unknown: true }
+          if (turn.failed) return false
+          if (turn.finished) return true
+          return turn.unknown && !["working", "blocked"].includes(states[entry.paneId] ?? "")
+        })
         .map((entry) => entry.paneId),
     )
     const bgActive = new Map()
@@ -894,11 +954,16 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     )
     const out = {}
     for (const entry of entries) {
+      const sid = String(entry.sessionId ?? "").trim()
+      const turn = turns[sid] ?? { unknown: true }
       const st = entry.paneId ? states[entry.paneId] ?? "" : ""
       const exec = entry.paneId ? bgActive.has(entry.paneId) : false
       // pane 真值覆盖账本状态：turn 结束后 pane 又进 working/blocked（人工插手、后台任务唤起）
       // 也如实报 running；账本 status 只是轮次簿记，不是活性。
-      const running = tracked(entry) || (!entry.paneId && entry.status === "running") || st === "working" || st === "blocked" || exec
+      const running =
+        tracked(entry) ||
+        (!entry.paneId && entry.status === "running") ||
+        (turn.failed ? false : turn.finished ? exec : turn.unknown ? st === "working" || st === "blocked" || exec : true)
       const shape = { running, title: entry.name, active: false, ...(exec ? { execRunning: true } : {}) }
       // watch 绑的是派单时返回的句柄：openNew 的伪 id（entry.key）、open 的 paneId、真 sess id
       // 都可能是 watch 目标，三键全给（去重）。

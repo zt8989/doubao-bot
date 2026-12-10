@@ -47,6 +47,21 @@ function parseData(raw) {
   }
 }
 
+// 轮次状态判定（2026-12-10 watch 真值改造）：db 是 zcode 自己落的轮次账，最后一发消息即真相——
+// assistant 开着（无 completed）=在跑；completed 且带 error=失败轮（Turn failed 后插件可能仍报
+// working，db 才是权威）；completed 无 error=收轮；最后一发是 user=输入已排队/轮将起，算在跑。
+// 行缺失=unknown（调用方回落旧口径）。
+export function turnStateOf(row) {
+  if (!row) return { unknown: true }
+  const role = String(row.role ?? "")
+  const err = String(row.err ?? "")
+  const completed = Number(row.completed ?? 0) > 0
+  if (role === "user") return { running: true, queued: true }
+  if (!completed) return { running: true }
+  if (err) return { failed: true, error: err }
+  return { finished: true }
+}
+
 export class ZcTranscript {
   constructor({ dbPath = "", log = () => {} } = {}) {
     this.dbPath = String(dbPath ?? "").trim() || defaultDbPath()
@@ -166,6 +181,53 @@ export class ZcTranscript {
     if (!id) return ""
     const rows = await this.#query(`SELECT title FROM session WHERE id='${id}' LIMIT 1`)
     return String(rows[0]?.title ?? "")
+  }
+
+  // 单会话轮次状态：isRunning/status 的权威来源（herdr 插件状态会陈旧，db 不会）。
+  async turnState(sessionId) {
+    const id = esc(sessionId)
+    if (!id) return { unknown: true }
+    const rows = await this.#query(
+      `SELECT json_extract(data,'$.role') AS role,
+              json_extract(data,'$.time.completed') AS completed,
+              substr(json_extract(data,'$.error.data.message'),1,200) AS err
+       FROM message WHERE session_id='${id}'
+       ORDER BY time_created DESC, id DESC LIMIT 1`,
+    ).catch((e) => {
+      if (e?.code === "db_missing") return [undefined]
+      throw e
+    })
+    return turnStateOf(rows[0])
+  }
+
+  // 批量轮次状态：runningFlags 的带 error 版（runningMap 全量对账用，单查询防 N 次 sqlite3）。
+  // 窗口 24h：把「断流后一直没被发现的会话」也罩住——那正是这套改造要根治的场景。
+  // 窗口外无消息的会话返回 unknown，调用方回落旧口径（那种会话多半早已收轮）。
+  async turnStates(sessionIds, { withinMs = 24 * 3600_000 } = {}) {
+    const raw = [...new Set(sessionIds.filter(Boolean))].slice(0, 150)
+    const out = {}
+    if (!raw.length) return out
+    // 请求过的 id 一律给键（原始未转义键，与调用方查找口径一致）：窗口外/无消息显式 unknown。
+    for (const i of raw) out[i] = { unknown: true }
+    const ids = raw.map(esc)
+    const since = Date.now() - withinMs
+    const rows = await this.#query(
+      `SELECT session_id AS sid, json_extract(data,'$.role') AS role,
+              json_extract(data,'$.time.completed') AS completed,
+              substr(json_extract(data,'$.error.data.message'),1,200) AS err,
+              time_created AS timeCreated
+       FROM message WHERE time_updated >= ${since}
+         AND session_id IN (${ids.map((i) => `'${i}'`).join(",")})
+       ORDER BY time_created ASC`,
+    )
+    const last = {}
+    for (const r of rows) {
+      const prev = last[r.sid]
+      if (!prev || Number(r.timeCreated ?? 0) >= Number(prev.timeCreated ?? 0)) last[r.sid] = r
+    }
+    // 请求过的 id 一律给键：窗口外/无消息的会话显式 unknown，调用方不用再判缺失。
+    for (const sid of Object.keys(last)) out[sid] = turnStateOf(last[sid])
+    return out
   }
 
   // 一批会话的 streaming 标记：各取最近 2 小时内最后一条 message，assistant 未 completed 即在跑。

@@ -134,6 +134,51 @@ test("lastMessage/runningFlags：最后一条 assistant 未 completed = 在跑",
   assert.deepEqual(flags, { R: true, S: false })
 })
 
+test("turnState/turnStates：失败轮带 error、开着=在跑、user 排队=在跑、收轮=finished", async (t) => {
+  const { db, run } = await makeDb(t)
+  const now = Date.now()
+  await run(`${SCHEMA}
+    INSERT INTO session VALUES ('F', '', '断流会话', '/repo', 'interactive', ${now - 9000}, ${now - 100});
+    INSERT INTO session VALUES ('O', '', '在跑会话', '/repo', 'interactive', ${now - 9000}, ${now - 100});
+    INSERT INTO session VALUES ('D', '', '收轮会话', '/repo', 'interactive', ${now - 9000}, ${now - 100});
+    INSERT INTO session VALUES ('Q', '', '排队会话', '/repo', 'interactive', ${now - 9000}, ${now - 100});
+    INSERT INTO session VALUES ('Z', '', '空会话', '/repo', 'interactive', ${now - 9000}, ${now - 100});
+    INSERT INTO message VALUES ('f1', 'F', ${now - 500}, ${now - 400}, '{"role":"assistant","time":{"completed":${now - 400}},"error":{"data":{"message":"kongming: the reply ended before it was complete"}}}');
+    INSERT INTO message VALUES ('o1', 'O', ${now - 500}, ${now - 100}, '{"role":"assistant","time":{}}');
+    INSERT INTO message VALUES ('d1', 'D', ${now - 500}, ${now - 400}, '{"role":"assistant","time":{"completed":${now - 400}}}');
+    INSERT INTO message VALUES ('q1', 'Q', ${now - 200}, ${now - 200}, '{"role":"user","time":{}}');
+  `)
+  const zc = new ZcTranscript({ dbPath: db })
+  const f = await zc.turnState("F")
+  assert.equal(f.failed, true, "失败轮")
+  assert.match(f.error, /ended before it was complete/)
+  assert.equal((await zc.turnState("O")).running, true, "开着=在跑")
+  assert.equal((await zc.turnState("D")).finished, true, "收轮")
+  assert.equal((await zc.turnState("Q")).running, true, "user 排队=在跑")
+  assert.equal((await zc.turnState("Z")).unknown, true, "无消息=unknown")
+  assert.equal((await zc.turnState("")).unknown, true, "空 id=unknown")
+  const states = await zc.turnStates(["F", "O", "D", "Q", "Z", "不存在"])
+  assert.equal(states.F.failed, true)
+  assert.equal(states.O.running, true)
+  assert.equal(states.D.finished, true)
+  assert.equal(states.Q.running, true)
+  assert.equal(states.Z.unknown, true, "无消息会话显式 unknown")
+  assert.equal((states["不存在"] ?? { unknown: false }).unknown, true, "不存在的会话显式 unknown")
+})
+
+test("turnStates：窗口外的失败轮=unknown（调用方回落旧口径）", async (t) => {
+  const { db, run } = await makeDb(t)
+  const now = Date.now()
+  const old = 25 * 3600_000
+  await run(`${SCHEMA}
+    INSERT INTO session VALUES ('OLD', '', '一天前的失败', '/repo', 'interactive', ${now - old}, ${now - old});
+    INSERT INTO message VALUES ('m1', 'OLD', ${now - old}, ${now - old}, '{"role":"assistant","time":{"completed":${now - old}},"error":{"data":{"message":"x"}}}');
+  `)
+  const zc = new ZcTranscript({ dbPath: db })
+  const states = await zc.turnStates(["OLD"])
+  assert.equal((states.OLD ?? { unknown: true }).unknown, true)
+})
+
 test("resolveSessionId：目录 + 时间窗回查最近会话", async (t) => {
   const { db, run } = await makeDb(t)
   const now = Date.now()
