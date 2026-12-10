@@ -568,13 +568,22 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
           throw new ZcodeError(`${HERDR_ERRORS.agent_blocked}（pane ${entry.paneId} server 拒发）`, { code: "agent_blocked" })
         }
         if (e instanceof HerdrCoreError && e.code !== "herdr_core_unavailable") {
-          // server 的真实拒绝：pane 上没有注册 agent = agent_gone，其余照原样上抛。
-          if (/agent_not_found|not found/i.test(String(e.message ?? ""))) {
-            throw new ZcodeError(HERDR_ERRORS.agent_gone, { code: "agent_gone" })
+          // 「没有活跃命名 agent」有两种：TUI 真退了（agent_gone）或插件身份暂缺而 pane 活着
+          // （2026-12-10 实测：serve 重启后路由 pane 的 agent.prompt 因此被拒）。用 CLI agent get
+          // 复核：注册在 → 回落 pane run 照常投递；不在 → agent_gone。其余真实拒绝照原样上抛。
+          if (/agent_not_found|not an active named agent|not found/i.test(String(e.message ?? ""))) {
+            const reg = await this.#json(["agent", "get", entry.paneId], { timeout: 30000 }).catch(() => null)
+            const a = reg?.result?.agent ?? {}
+            if (!String(a.agent_status ?? "") && !Number(a.state_change_seq ?? 0)) {
+              throw new ZcodeError(HERDR_ERRORS.agent_gone, { code: "agent_gone" })
+            }
+            this.#logCoreFallback(`submit：agent 身份暂缺，回落 pane run`)
+          } else {
+            throw e
           }
-          throw e
+        } else {
+          this.#logCoreFallback(`submit：${e.message}`)
         }
-        this.#logCoreFallback(`submit：${e.message}`)
       }
     }
     await this.#assertDeliverable(entry)
@@ -943,14 +952,29 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   // Turn failed 后 herdr 插件可能长期报 working（2026-12-10 #736 编码两次断流都卡在 running，
   // 通知到不了路由）——db 的最后一发消息才是权威。账本缺 sessionId 的条目做一次保守认领：
   // 目录 + 打开时间窗内恰好一条会话才认（认领错会话的轮次状态比查不到更糟），结果进程内缓存。
-  async #turnState(entry) {
+  // 会话库会话 id：条目现役 sessionId 优先，缺了走保守认领（认领错会话比查不到更糟），结果进程内缓存。
+  async #entrySessionId(entry) {
     let sid = String(entry?.sessionId ?? "").trim()
     if (!sid && entry?.paneId) {
       sid = this.adopted.get(entry.key) ?? (await this.#adoptSessionId(entry).catch(() => ""))
       if (sid) this.adopted.set(entry.key, sid)
     }
+    return sid
+  }
+
+  async #turnState(entry) {
+    const sid = await this.#entrySessionId(entry)
     if (!sid) return { unknown: true }
     return this.zc.turnState(sid).catch(() => ({ unknown: true }))
+  }
+
+  // 最后一轮结论原文（2026-12-10 通知改造）：结论真值与轮次状态同源，直读会话库——
+  // 载体的 lastReply 会陈旧/拿不到（2026-12-10 交付会话通知只剩状态壳）。读不到给空串，调用方回落载体口径。
+  async finalReply(target) {
+    const entry = this.ledger.targetForResume(target)
+    const sid = await this.#entrySessionId(entry)
+    if (!sid) return ""
+    return this.zc.lastReplyText(sid).catch(() => "")
   }
 
   // 保守认领：目录归一 + [打开时间-60s, ∞) 窗口内恰好一条会话才返回它的 id。

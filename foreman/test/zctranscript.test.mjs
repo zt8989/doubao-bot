@@ -179,6 +179,32 @@ test("turnStates：窗口外的失败轮=unknown（调用方回落旧口径）",
   assert.equal((states.OLD ?? { unknown: true }).unknown, true)
 })
 
+test("lastReplyText：最后一轮已完成 assistant 的 text 拼接；开着的不采、失败轮残文照返", async (t) => {
+  const { db, run } = await makeDb(t)
+  const now = Date.now()
+  await run(`${SCHEMA}
+    INSERT INTO session VALUES ('D', '', '收轮', '/repo', 'interactive', ${now - 9000}, ${now - 100});
+    INSERT INTO session VALUES ('L', '', '在跑', '/repo', 'interactive', ${now - 9000}, ${now - 100});
+    INSERT INTO session VALUES ('F', '', '断流', '/repo', 'interactive', ${now - 9000}, ${now - 100});
+    INSERT INTO message VALUES ('d_user', 'D', ${now - 800}, ${now - 800}, '{"role":"user"}');
+    INSERT INTO message VALUES ('d_asst', 'D', ${now - 700}, ${now - 400}, '{"role":"assistant","time":{"completed":${now - 400}}}');
+    INSERT INTO part VALUES ('d_p1', 'd_asst', 'D', ${now - 700}, ${now - 700}, '{"type":"text","text":"S2 完成，"}');
+    INSERT INTO part VALUES ('d_p2', 'd_asst', 'D', ${now - 690}, ${now - 690}, '{"type":"tool","tool":"Bash"}');
+    INSERT INTO part VALUES ('d_p3', 'd_asst', 'D', ${now - 680}, ${now - 680}, '{"type":"text","text":"盘未写"}');
+    INSERT INTO message VALUES ('l_done', 'L', ${now - 700}, ${now - 600}, '{"role":"assistant","time":{"completed":${now - 600}}}');
+    INSERT INTO message VALUES ('l_live', 'L', ${now - 100}, ${now - 100}, '{"role":"assistant","time":{}}');
+    INSERT INTO part VALUES ('l_p1', 'l_done', 'L', ${now - 650}, ${now - 650}, '{"type":"text","text":"上一轮结论"}');
+    INSERT INTO part VALUES ('l_p2', 'l_live', 'L', ${now - 90}, ${now - 90}, '{"type":"text","text":"写到一半"}');
+    INSERT INTO message VALUES ('f_asst', 'F', ${now - 500}, ${now - 400}, '{"role":"assistant","time":{"completed":${now - 400}},"error":{"data":{"message":"the reply ended before it was complete"}}}');
+    INSERT INTO part VALUES ('f_p1', 'f_asst', 'F', ${now - 450}, ${now - 450}, '{"type":"text","text":"Turn failed"}');
+  `)
+  const zc = new ZcTranscript({ dbPath: db })
+  assert.equal(await zc.lastReplyText("D"), "S2 完成，\n盘未写", "text part 拼接，reasoning/tool 不掺")
+  assert.equal(await zc.lastReplyText("L"), "", "最后一发还开着：上一轮的话不当结论")
+  assert.equal(await zc.lastReplyText("F"), "Turn failed", "失败轮残文照返（中断形态识别靠它）")
+  assert.equal(await zc.lastReplyText(""), "")
+})
+
 test("resolveSessionId：目录 + 时间窗回查最近会话", async (t) => {
   const { db, run } = await makeDb(t)
   const now = Date.now()

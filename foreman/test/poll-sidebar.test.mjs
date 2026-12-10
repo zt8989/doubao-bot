@@ -461,10 +461,30 @@ test("缺 PR 的收工降级为「未完成」投递，附缺失项；送达后�
     assert.match(queued[0].text, /状态：unfinished/)
     assert.match(queued[0].text, /缺失项：/)
     assert.match(queued[0].text, /还没有任何 PR/)
-    assert.match(queued[0].text, /不要按收工推进/)
-    assert.match(queued[0].text, /最终回复原文/, "半途停下的会话也要把最后的话带给路由")
+    assert.doesNotMatch(queued[0].text, /不要按收工推进/, "指导性套话不再进通知")
+    assert.match(queued[0].text, /改完了。/, "半途停下的会话也要把最后的话带给路由")
     const led = new Book(cfg.stateFile).notified["conv-a"]
     assert.equal(led.idle, true, "未完成投递同样休眠：等续跑 steer 唤醒，不重复投")
+  } finally {
+    inbox.close?.()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("结论真值走会话库：finalReply 优先于载体 lastReply；没有该能力的载体照旧", async () => {
+  const { ctx, dir, drain, inbox } = mkCtx({
+    runningMap: async () => ({ "conv-a": { running: false, title: "w" } }),
+    status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
+  })
+  try {
+    ctx.session.finalReply = async () => "库里的结论原文。"
+    await pollOnce(ctx)
+    const pending = inbox.list({ status: "pending" })
+    assert.equal(pending.length, 1)
+    assert.match(pending[0].text, /库里的结论原文。/, "db 读到就用 db 的")
+    assert.doesNotMatch(pending[0].text, /做完了，已提交并通过测试。/, "载体 lastReply 陈旧时不采用")
+    await drain()
+    assert.equal(new Book(ctx.cfg.stateFile).notified["conv-a"]?.idle, true)
   } finally {
     inbox.close?.()
     fs.rmSync(dir, { recursive: true, force: true })

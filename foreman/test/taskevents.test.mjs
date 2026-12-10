@@ -46,7 +46,7 @@ test("task.update 入箱保留最终回复并按工单所属编排路由；Worke
 
     assert.equal(queued.length, 1)
     assert.equal(queued[0].target, "conv-orch")
-    assert.match(queued[0].text, /最终回复原文/)
+    assert.doesNotMatch(queued[0].text, /不是业务结论/, "正文只放结论，不带指导性套话")
     assert.match(queued[0].text, /已修改并提交；npm test 通过。/)
     const after = new Book(cfg.stateFile).notified["conv-worker"]
     assert.equal(after.fingerprint, "abc123")
@@ -152,7 +152,7 @@ test("原编排不在侧边栏：task.update 兜底交 router agent，接收后�
     }
     const event = {
       id: "task-fallback",
-      text: "【Foreman · 工作会话状态变化】\n最终回复原文：\n普通最终回复",
+      text: "【Foreman · 工作会话状态变化】\n状态：finished\n归属 Agent：conv-orch\n\n普通最终回复",
       payload: {
         taskId: "conv-worker",
         taskName: "worker",
@@ -203,7 +203,7 @@ test("zcode 账本里没有会话：同样兜底交 router，不再无限重试"
     }
     const event = {
       id: "task-fallback-zcode",
-      text: "【Foreman · 工作会话状态变化】\n最终回复原文：\n旧载体最终回复",
+      text: "【Foreman · 工作会话状态变化】\n状态：finished\n归属 Agent：conv-orch\n\n旧载体最终回复",
       payload: {
         taskId: "conv-worker",
         taskName: "worker",

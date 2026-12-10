@@ -230,6 +230,29 @@ export class ZcTranscript {
     return out
   }
 
+  // 最后一轮结论原文（2026-12-10 通知改造）：最后一条 assistant 消息的 text part 拼接——
+  // 它没完成（还在写）就没有结论，返回空串；完成但带 error 的失败轮残文照常返回
+  // （Turn failed 链要靠文本识别中断形态）。
+  async lastReplyText(sessionId) {
+    const id = esc(sessionId)
+    if (!id) return ""
+    const rows = await this.#query(
+      `SELECT p.data AS data FROM part p
+       JOIN message m ON m.id = p.message_id AND m.session_id = p.session_id
+       WHERE p.session_id='${id}'
+         AND m.id=(SELECT id FROM message
+                    WHERE session_id='${id}' AND json_extract(data,'$.role')='assistant'
+                    ORDER BY time_created DESC, id DESC LIMIT 1)
+         AND json_extract(m.data,'$.time.completed')>0
+       ORDER BY p.time_created, p.id`,
+    )
+    return rows.map((r) => parseData(r.data))
+      .filter((d) => String(d.type ?? "") === "text")
+      .map((d) => String(d.text ?? ""))
+      .filter(Boolean)
+      .join("\n")
+  }
+
   // 一批会话的 streaming 标记：各取最近 2 小时内最后一条 message，assistant 未 completed 即在跑。
   // 单查询批量拿，避免 N 次 sqlite3 进程。
   async runningFlags(sessionIds, { withinMs = 2 * 3600_000 } = {}) {

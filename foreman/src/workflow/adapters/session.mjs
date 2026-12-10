@@ -10,6 +10,7 @@
 //   notify(target, text)                   往既有会话里塞一条文本（existing 模式用）
 // 可选：
 //   runningMap()                           不打扰用户地读出「哪些会话还在跑」（豆包=侧边栏）
+//   finalReply(target)                     最后一轮结论原文（zcode=会话库直读）；空/缺省时调用方回落 info().lastReply
 //   archive(target)                        归档收起会话
 //   on(event, payload)                     生命周期钩子
 // 能力标记：

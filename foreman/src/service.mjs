@@ -1928,6 +1928,12 @@ export async function pollOnce(ctx) {
         state.dwsErrors++
         log(`载体 info ${w.target} 失败：${e.message}`)
       }
+      // 结论真值同源轮次状态（2026-12-10）：会话库直读优先——载体的 lastReply 会陈旧/拿不到
+      // （交付会话收工通知只剩状态壳）。zcode 载体才有 finalReply；读不到回落上面载体口径。
+      try {
+        const dbText = String(await session.finalReply?.(w.target) ?? "").trim()
+        if (dbText) finalText = dbText
+      } catch {}
       if (!finalText && decision.phase === "failed") {
         finalText = `这一轮失败：${String(status?.error ?? "").trim() || "载体未给出失败原因"}`
       }

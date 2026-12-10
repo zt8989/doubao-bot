@@ -36,6 +36,12 @@ export class ZcodeSessionAdapter {
     return this.driver.info(target)
   }
 
+  // 最后一轮结论原文（2026-12-10 通知改造，zcode 独有能力）：会话库直读，读不到给空串，
+  // 调用方回落 info().lastReply。其他载体（dws 等）没有此方法，service 用可选调用。
+  finalReply(target) {
+    return this.driver.finalReply(target)
+  }
+
   notify(target, text) {
     return this.driver.notify(target, text)
   }

@@ -36,6 +36,9 @@ export function finishDeliveryGuard({ watcher = {}, issue = null, phase = "" } =
   }
 }
 
+// 通知正文=最后一轮结论原文（2026-12-10 用户拍板「只给结论」）：头部留定位四行，正文直接放
+// 结论/失败原因，没有指导性套话（结论怎么处置是 router 提示词的事）。unfinished 的缺失项是
+// 数据不是套话，照留。
 export function taskUpdateText({ watcher = {}, phase = "", owner = "", finalText = "", missing = [] } = {}) {
   const lines = [
     "【Foreman · 工作会话状态变化】",
@@ -44,16 +47,14 @@ export function taskUpdateText({ watcher = {}, phase = "", owner = "", finalText
     `状态：${phase}`,
     `归属 Agent：${owner}`,
     "",
-    "这是任务状态与最终回复的可靠投递，不是业务结论。请由你结合提交、diff、测试和工单决定后续动作；是否开 PR、续跑和收尾均由编排智能体判断，Foreman 不自动补充业务决定。",
   ]
   if (phase === "unfinished" && missing.length) {
-    lines.push("", "缺失项：", ...missing.map((m) => `- ${m}`))
-    lines.push("收工条件不满足，这不是完成的交付：请按缺失项续问原会话补齐（foreman steer），不要按收工推进。")
+    lines.push("缺失项：", ...missing.map((m) => `- ${m}`), "")
   }
   if (["finished", "settled", "unfinished"].includes(phase)) {
-    lines.push("", "最终回复原文：", String(finalText ?? "").trim() || "（会话没有可读取的最终回复）")
+    lines.push(String(finalText ?? "").trim() || "（会话没有可读取的最终回复）")
   } else if (phase === "failed") {
-    lines.push("", "失败原因：", String(finalText ?? "").trim() || "（载体未给出失败原因）", "", "请结合任务包决定：steer 原会话续跑一次，或重派；不要默认任务已完成。")
+    lines.push(String(finalText ?? "").trim() || "（载体未给出失败原因）")
   }
   return lines.join("\n")
 }
