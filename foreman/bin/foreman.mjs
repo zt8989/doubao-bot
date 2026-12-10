@@ -72,6 +72,8 @@ const HELP = `foreman — 接单编排 + 常驻服务
                     # --cwd 给非 worktree 岗位用：直接指现成目录，不必建 worktree
   foreman steer <会话名|convId> --text <续说内容>
                     # 把审查意见等续说给既有工作会话（修复循环用），输入排队立即返回
+  foreman task report --text <结论> [--file <结论文档>] [--session <会话名|convId>]
+                    # 工作会话主动回投结论给路由智能体；report 是它的别名
   foreman orch show                    看每条编排会话绑了哪些工作会话、最近 steer 了什么
   foreman hand <owner/name>#<单号>           把工单投给 router agent（唯一编排者，接单入口）
   foreman clean <owner/name>#<单号>     合并关单后清 worktree、本地分支、工作会话与这张单的编排会话（幂等）
@@ -1076,6 +1078,7 @@ async function main() {
     case "build":
       return cmdBuild(pos, flags)
     case "task":
+    case "report": // 别名：智能体常把 task report 写成 report（2026-12-10 实错），都收
       return cmdTaskReport(pos, flags)
     case "route":
     case "router":
