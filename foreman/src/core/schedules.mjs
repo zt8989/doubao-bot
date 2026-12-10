@@ -1,6 +1,12 @@
 // 定时任务只以 SQLite 为准；config.json 仅在首次初始化时提供旧配置迁移值。
 // 页面上一键启停，写入 agent_schedules / agent_schedule_settings 并立刻重排定时器。
-import { inWorkHours } from "../util.mjs"
+// 定义面（2026-12-10 用户拍板）：除「工作时间窗」（内置、列表置顶）外，任务定义一律外置到
+// ~/.foreman/schedules/<名称>.json——内置 lane 的文件覆盖 cron/enabled（执行器仍由代码绑定），
+// 其他文件是自定义 Agent 任务；页面启停/改 cron 回写文件，SQLite 只留运行时簿记。
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { expandHome, inWorkHours } from "../util.mjs"
 import { validateCron, nextCronTime } from "./cron.mjs"
 import { normalizeScriptExecutor, scriptExecutor } from "./executors.mjs"
 import { agentScheduleCwd } from "../config.mjs"
@@ -18,6 +24,164 @@ const BUILTIN_SCHEDULE_IDS = ["pickup", "prWatch", "mail", "router", "apiWatch",
 
 /** 创建自定义 Agent 任务时占用的保留 id：内置任务 + 没有独立 cron 的两项。 */
 const RESERVED_SCHEDULE_IDS = [...BUILTIN_SCHEDULE_IDS, "inspector", "workHours"]
+
+// ---- 外置任务定义固定文件夹 ----
+
+// 每次调用现读 env，测试可用 FOREMAN_SCHEDULES_DIR 指临时目录。
+// node:test 子进程（NODE_TEST_CONTEXT）且未显式指定时返回空串=外置机制整体停用：
+// 不读（免得别的测试文件写的定义污染本文件夹具）也不写（免得夹具配置写进共享目录/真实目录，
+// 2026-12-10 实测：daily-stats 夹具定义被 router 测试当真任务开跑）。
+export function schedulesDir() {
+  const env = String(process.env.FOREMAN_SCHEDULES_DIR ?? "").trim()
+  if (env) return env
+  if (process.env.NODE_TEST_CONTEXT) return ""
+  return path.join(os.homedir(), ".foreman", "schedules")
+}
+
+const LANE_LABELS = {
+  pickup: "我的工单自动接单",
+  prWatch: "他人 PR 扫描",
+  mail: "邮件轮询",
+  router: "执行会话轮询",
+  apiWatch: "存量接口变更巡检",
+  mergeWatch: "合并目标巡检",
+}
+
+/** 读固定文件夹的全部任务定义：<名称>.json，坏文件跳过不炸启动。停用态（空目录）返回空。 */
+export function readScheduleFileDefs() {
+  const dir = schedulesDir()
+  if (!dir) return []
+  let entries = []
+  try {
+    entries = fs.readdirSync(dir)
+  } catch {
+    return []
+  }
+  const out = []
+  for (const e of entries) {
+    if (!e.endsWith(".json")) continue
+    const file = path.join(dir, e)
+    let raw
+    try {
+      raw = JSON.parse(fs.readFileSync(file, "utf8"))
+    } catch {
+      continue
+    }
+    if (!raw || typeof raw !== "object") continue
+    const id = String(raw.id ?? e.replace(/\.json$/, "")).trim()
+    if (!id || !/^[a-z][a-z0-9_-]*$/i.test(id)) continue
+    out.push({
+      file,
+      def: {
+        id,
+        label: String(raw.label ?? "").trim() || id,
+        cron: String(raw.cron ?? "").trim(),
+        enabled: raw.enabled !== false,
+        executor: raw.executor === "script" ? "script" : "agent",
+        script: String(raw.script ?? "").trim(),
+        prompt: String(raw.prompt ?? ""),
+        cwd: String(raw.cwd ?? ""),
+        detail: String(raw.detail ?? ""),
+      },
+    })
+  }
+  return out
+}
+
+/** 写一条任务定义文件（文件是定义面；同 id 覆盖）。停用态（空目录）跳过。 */
+export function writeScheduleFileDef(def) {
+  const dir = schedulesDir()
+  if (!dir) return ""
+  const body = {
+    id: String(def.id ?? "").trim(),
+    label: String(def.label ?? "").trim() || String(def.id ?? ""),
+    cron: String(def.cron ?? "").trim(),
+    enabled: def.enabled !== false,
+    executor: def.executor === "script" ? "script" : "agent",
+  }
+  if (body.executor === "script") body.script = String(def.script ?? body.id)
+  else {
+    body.prompt = String(def.prompt ?? "")
+    body.cwd = String(def.cwd ?? "")
+    body.detail = String(def.detail ?? "")
+  }
+  fs.mkdirSync(schedulesDir(), { recursive: true })
+  const file = path.join(schedulesDir(), `${body.id}.json`)
+  fs.writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`)
+  return file
+}
+
+/** 首次初始化迁移：内置 lane + 现有自定义任务各写一份定义文件（已有文件不覆盖）。 */
+export function ensureScheduleFiles(cfg) {
+  const have = new Set(readScheduleFileDefs().map((x) => x.def.id))
+  const written = []
+  for (const id of BUILTIN_SCHEDULE_IDS) {
+    if (have.has(id)) continue
+    const section = cfg?.[id] ?? {}
+    written.push(writeScheduleFileDef({
+      id,
+      label: LANE_LABELS[id] ?? id,
+      cron: cronOf(cfg, id),
+      enabled: id === "mergeWatch"
+        ? cfg?.mergeWatch?.enabled !== false
+        : id === "pickup"
+          ? cfg?.pickup?.auto === true
+          : section.enabled === true,
+      executor: "script",
+      script: id,
+    }))
+  }
+  for (const item of customAgentSchedules(cfg)) {
+    if (have.has(item.id)) continue
+    written.push(writeScheduleFileDef({
+      id: item.id,
+      label: item.label || item.id,
+      cron: item.cron,
+      enabled: item.enabled !== false,
+      executor: "agent",
+      prompt: item.prompt,
+      cwd: item.cwd ?? "",
+      detail: item.detail ?? "",
+    }))
+  }
+  return written
+}
+
+/** 文件覆盖生效：写回内存 cfg，cronOf/scheduleDefinitions/listSchedules 等既有读取点零改动生效。 */
+export function applyScheduleFileOverrides(cfg) {
+  const applied = []
+  const fileAgentDefs = []
+  for (const { def } of readScheduleFileDefs()) {
+    if (BUILTIN_SCHEDULE_IDS.includes(def.id)) {
+      if (def.executor !== "script") continue
+      // 文件只定义 cron/enabled/label；执行器绑定（script）是代码的事，文件不覆盖。
+      const section = { ...(cfg[def.id] ?? {}) }
+      if (def.cron) section.cron = def.cron
+      if (def.enabled !== undefined) section[def.id === "pickup" ? "auto" : "enabled"] = def.enabled === true
+      cfg[def.id] = section
+      applied.push(def.id)
+    } else if (validateCron(def.cron).ok && String(def.prompt ?? "").trim()) {
+      fileAgentDefs.push(def)
+    }
+  }
+  // 自定义任务合并：文件优先，cfg.agentSchedules 里同 id 的丢弃（文件是定义面）。
+  if (fileAgentDefs.length) {
+    const fileIds = new Set(fileAgentDefs.map((d) => d.id))
+    cfg.agentSchedules = [
+      ...fileAgentDefs.map((d) => ({
+        id: d.id,
+        label: d.label || d.id,
+        cron: d.cron,
+        enabled: d.enabled !== false,
+        prompt: d.prompt,
+        cwd: agentScheduleCwd(d.cwd),
+        detail: d.detail,
+      })),
+      ...customAgentSchedules(cfg).filter((item) => !fileIds.has(item.id)),
+    ]
+  }
+  return { applied, agentFromFile: fileAgentDefs.length }
+}
 
 /**
  * 新建或按 id 覆盖一条自定义 Agent 定时任务（HTTP 创建入口用，不必改配置文件、不必重启）。
@@ -49,6 +213,17 @@ export function createAgentSchedule(cfg, input = {}) {
   }
   if (existing) Object.assign(existing, item)
   else cfg.agentSchedules.push(item)
+  // 外置纪律：任务定义落固定文件夹（文件是定义面），cfg.agentSchedules 只是运行时投影。
+  writeScheduleFileDef({
+    id: item.id,
+    label: item.label,
+    cron: item.cron,
+    enabled: item.enabled,
+    executor: "agent",
+    prompt: item.prompt,
+    cwd: item.cwd,
+    detail: item.detail,
+  })
   return { item, created: !existing }
 }
 
@@ -216,6 +391,23 @@ export function listSchedules(cfg, state = {}) {
   const prw = cfg?.prWatch ?? {}
   const r = cfg?.router ?? cfg?.inspector ?? {}
   return [
+    // 工作时间窗置顶（2026-12-10 用户拍板）：唯一的内置项，其余任务定义外置在 ~/.foreman/schedules/。
+    {
+      id: "workHours",
+      label: "工作时间窗",
+      // 这里 enabled 表示「现在允许运行」：闭嘴期间就是 false。
+      enabled: !paused,
+      intervalSeconds: 0,
+      detail: `周${(w.days ?? [1, 2, 3, 4, 5]).map((d) => "一二三四五六日"[Number(d) - 1]).join("/")} ${w.start ?? "08:30"}–${w.end ?? "17:30"}`,
+      lastAt: "",
+      count: 0,
+      lastResult: paused ? `闭嘴到 ${offUntil}` : inWorkHours(cfg) ? "当前在窗口内" : "当前不在窗口内",
+      offUntil: paused ? offUntil : "",
+      // 工作时间窗是个判断条件，没有可执行的轮次，所以不给「立即执行」。
+      runnable: false,
+      runLabel: "",
+      running: false,
+    },
     {
       id: "pickup",
       label: "我的工单自动接单",
@@ -321,22 +513,6 @@ export function listSchedules(cfg, state = {}) {
       runLabel: "立即扫描",
       running: state.mergeWatch?.polling === true,
     },
-    {
-      id: "workHours",
-      label: "工作时间窗",
-      // 这里 enabled 表示「现在允许运行」：闭嘴期间就是 false。
-      enabled: !paused,
-      intervalSeconds: 0,
-      detail: `周${(w.days ?? [1, 2, 3, 4, 5]).map((d) => "一二三四五六日"[Number(d) - 1]).join("/")} ${w.start ?? "08:30"}–${w.end ?? "17:30"}`,
-      lastAt: "",
-      count: 0,
-      lastResult: paused ? `闭嘴到 ${offUntil}` : inWorkHours(cfg) ? "当前在窗口内" : "当前不在窗口内",
-      offUntil: paused ? offUntil : "",
-      // 工作时间窗是个判断条件，没有可执行的轮次，所以不给「立即执行」。
-      runnable: false,
-      runLabel: "",
-      running: false,
-    },
     ...customScheduleRows(cfg, state),
   ]
 }
@@ -439,5 +615,34 @@ export function applySchedules(cfg, patch = {}, at = new Date()) {
     }
   }
   if (cfg.inspector && cfg.router) cfg.inspector = cfg.router
+  // 外置纪律：被改动的任务定义回写固定文件夹（文件是定义面；workHours 是内置项不落文件）。
+  for (const id of Object.keys(patch)) {
+    if (id === "inspector" || id === "workHours") continue
+    if (BUILTIN_SCHEDULE_IDS.includes(id)) {
+      const section = cfg[id] ?? {}
+      writeScheduleFileDef({
+        id,
+        label: LANE_LABELS[id] ?? id,
+        cron: cronOf(cfg, id),
+        enabled: id === "pickup" ? section.auto === true : section.enabled === true,
+        executor: "script",
+        script: section.script ?? id,
+      })
+      continue
+    }
+    const custom = customAgentSchedules(cfg).find((item) => item.id === id)
+    if (custom) {
+      writeScheduleFileDef({
+        id,
+        label: custom.label || id,
+        cron: custom.cron,
+        enabled: custom.enabled !== false,
+        executor: "agent",
+        prompt: custom.prompt,
+        cwd: custom.cwd ?? "",
+        detail: custom.detail ?? "",
+      })
+    }
+  }
   return listSchedules(cfg)
 }
