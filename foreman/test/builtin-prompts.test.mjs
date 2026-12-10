@@ -13,10 +13,15 @@ test("builtinAgentPromptPath：返回存在的岗位提示词绝对路径；未�
     assert.match(text, /岗位提示词/, `${p} 应是独立岗位提示词（自读形态）`)
     assert.ok(!text.trim().startsWith(">"), `${p} 不应再是 blockquote 注入模板`)
   }
-  // coder 覆盖编码链路关键能力，reviewer 覆盖结构化 JSON 输出契约，researcher 覆盖只读调研口径
+  // coder 覆盖编码链路关键能力，reviewer 覆盖自然语言审查报告契约（2026-12-10 起不再要求 JSON 输出），researcher 覆盖只读调研口径
   assert.match(fs.readFileSync(builtinAgentPromptPath("coder"), "utf8"), /foreman ws add/)
   assert.match(fs.readFileSync(builtinAgentPromptPath("coder"), "utf8"), /foreman pr open/)
-  assert.match(fs.readFileSync(builtinAgentPromptPath("reviewer"), "utf8"), /"conclusion": "blocking\|non_blocking"/)
+  const reviewerText = fs.readFileSync(builtinAgentPromptPath("reviewer"), "utf8")
+  assert.match(reviewerText, /阻断/)
+  assert.match(reviewerText, /非阻断/)
+  assert.match(reviewerText, /证据/)
+  assert.doesNotMatch(reviewerText, /只包含一个 JSON 对象/, "审查报告不强制 JSON 输出（foreman 从 session db 取轮次真值）")
+  assert.doesNotMatch(reviewerText, /"conclusion": "blocking\|non_blocking"/)
   const researcher = fs.readFileSync(builtinAgentPromptPath("researcher"), "utf8")
   assert.match(researcher, /只读/)
   assert.match(researcher, /证据/)

@@ -81,7 +81,8 @@ test("内置主提示词包含两个内部 sub agent 的完整职责与提示词
       assert.match(prompt, /不得用 `dws` 为它们创建独立会话/, `${name} 仍允许 dws 创建内部角色`)
       assert.match(prompt, /foreman ws add/, `${name} 编码提示词缺少工作区职责`)
       assert.match(prompt, /foreman pr open/, `${name} 编码提示词缺少 PR 职责`)
-      assert.match(prompt, /"conclusion": "blocking|non_blocking"/, `${name} 缺少结构化审查结论`)
+      assert.match(prompt, /判定：`阻断` 或 `非阻断`/, `${name} 缺少审查判定结论`)
+      assert.match(prompt, /用自然语言写审查报告/, `${name} 审查报告未声明自然语言口径（2026-12-10 起不强制 JSON）`)
       assert.match(prompt, /有阻断时把审查原文发回同一个编码 sub agent/, `${name} 缺少修复复审闭环`)
     }
   }
