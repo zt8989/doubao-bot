@@ -41,7 +41,7 @@ import { InboxStore, AgentWorker, ScheduleRunner } from "./core/inbox.mjs"
 import { OutboxStore, OutboxDispatcher } from "./core/outbox.mjs"
 import { enqueueOutbound } from "./outbound.mjs"
 import { LarkDriver } from "./lark.mjs"
-import { listSchedules, applySchedules, createAgentSchedule, firstRunAt, customAgentSchedules, hydrateSchedules, scheduleDefinitions, saveScheduleSettings } from "./core/schedules.mjs"
+import { listSchedules, applySchedules, createAgentSchedule, firstRunAt, customAgentSchedules, hydrateSchedules, scheduleDefinitions, saveScheduleSettings, ensureScheduleFiles, applyScheduleFileOverrides } from "./core/schedules.mjs"
 import { DEFAULTS, agentScheduleCwd, normalizeFeishuSection, normalizeProducts, persistAgent, repoWorkDir } from "./config.mjs"
 import { normalizeEventEnvelope } from "./core/schedule-events.mjs"
 import { runConfiguredScript } from "./core/executors.mjs"
@@ -1092,6 +1092,10 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
   ctx.chat = createChatWorkflow(ctx)
   // SQLite 是定时任务唯一事实源；旧 config.json 只在首次初始化时补迁移默认值。
   hydrateSchedules(cfg, inbox)
+  // 定义面外置（2026-12-10 用户拍板）：先把内置 lane/现有自定义任务迁移成 ~/.foreman/schedules/
+  // 下的定义文件（已有文件不覆盖），再让文件覆盖生效——cron/enabled/label 以文件为准。
+  ensureScheduleFiles(cfg)
+  applyScheduleFileOverrides(cfg)
   // workflow 里的清理、归档也走同一本操作日志。
   engine.consoleStore = consoleStore
   engine.session.consoleStore = consoleStore
