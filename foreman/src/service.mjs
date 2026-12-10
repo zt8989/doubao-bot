@@ -1172,6 +1172,32 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
 
   // 执行收工由 router Schedule 每 1 分钟直接运行这段代码，也保留手动轮询入口。
   const doPoll = async () => pollOnce(ctx)
+  // herdr 事件唤醒（feat/herdr-core 阶段二）：agent 状态变化推送 → 立即跑一轮 watch，
+  // 定时轮询降级为对账兜底。pollOnce 自带 busy 跳过；这里补「跑完若期间又有变化，补跑一轮」。
+  const zcodeDriver = ctx.session?.driver
+  if (zcodeDriver && typeof zcodeDriver.onAgentStatusChange === "function") {
+    let waking = false
+    let dueAgain = false
+    const wake = async () => {
+      if (waking) {
+        dueAgain = true
+        return
+      }
+      waking = true
+      try {
+        await doPoll()
+      } catch (e) {
+        log(`事件唤醒轮询失败：${e.message}`)
+      }
+      waking = false
+      if (dueAgain) {
+        dueAgain = false
+        queueMicrotask(() => void wake())
+      }
+    }
+    zcodeDriver.onAgentStatusChange(() => wake())
+    log(`herdr 事件唤醒已挂接：agent 状态变化即时触发 watch`)
+  }
 
   const doPrPoll = async () => prPollOnce(ctx)
   ctx.prPoll = doPrPoll

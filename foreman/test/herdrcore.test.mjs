@@ -123,3 +123,34 @@ test("订阅连接断开：server 关闭连接 → onLost 回调", async (t) => 
   assert.equal(lost.length, 1)
   client.close()
 })
+
+test("ensureEventFeed：断线自动重订阅，重连成功回调 onRecover，事件恢复推送", async (t) => {
+  const { fake, path, listen } = await (async () => {
+    const fake = startHerdrServerFake({ agents: [] })
+    const { path } = await fake.listen()
+    return { fake, path }
+  })()
+  const client = new HerdrCoreClient({ socketPath: path })
+  const events = []
+  let recovers = 0
+  const feed = client.ensureEventFeed({
+    subscriptions: [{ type: "pane.agent_status_changed" }],
+    onEvent: (e) => events.push(e),
+    onRecover: () => {
+      recovers++
+    },
+  })
+  await new Promise((r) => setTimeout(r, 150))
+  // 首连也走 onRecover（对账口径：feed 认为每次连接建立都该对账一次）
+  assert.ok(recovers >= 1, "首连回调 onRecover")
+  // server 溢出断开订阅连接 → feed 自动重连
+  fake.lostEvents()
+  await new Promise((r) => setTimeout(r, 900))
+  assert.ok(recovers >= 2, "断开后自动重订阅")
+  fake.pushEvent({ type: "pane.agent_status_changed", pane_id: "wZ:p1", agent_status: "idle" })
+  await new Promise((r) => setTimeout(r, 150))
+  assert.ok(events.some((e) => e.type === "pane.agent_status_changed"), "重连后事件恢复推送")
+  feed.close()
+  client.close()
+  void listen
+})

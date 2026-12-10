@@ -76,7 +76,7 @@ test("socket 模式：runningMap/status 走 herdr server socket", async (t) => {
   const st = await adapter.status("sock-1")
   assert.equal(st.streaming, true, "status 流式=在跑")
   assert.ok(fake.calls()["agent.list"] >= 1, "agent.list 走 socket")
-  assert.ok(fake.calls()["agent.get"] >= 1, "agent.get 走 socket")
+  // 缓存命中后 agent.get 可以完全不发生（状态来自 feed/清单回填）
 })
 
 test("socket 模式：queue 撞 blocked → server 拒发映射 agent_blocked", async (t) => {
@@ -139,4 +139,31 @@ test("socket 不可用：热路径自动回落 CLI（open/status 整链不炸）
   const st = await adapter.status(out.convId)
   assert.ok(st, "socket 不可用时 status 经 CLI 照常返回")
   assert.ok(logs.some((m) => String(m).includes("回落 CLI")), "有降级日志")
+})
+
+test("socket 模式：事件缓存生效——状态变更经推送即时反映，不再发 agent list", async (t) => {
+  const fake = startHerdrServerFake({
+    agents: [{ agent_status: "working", pane_id: "wS:p9", state_change_seq: 4 }],
+  })
+  const { path: sockPath } = await fake.listen()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fm-zcode-sock-"))
+  const { adapter, cleanup } = makeSocketAdapter({ dir, socketPath: sockPath })
+  t.after(async () => {
+    cleanup()
+    await fake.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  putEntry(adapter, "sock-9", "wS:p9")
+  // 第一轮：缓存未命中 → agent list 对账
+  const map1 = await adapter.runningMap()
+  assert.equal(map1["sock-9"]?.running, true)
+  const callsAfterFirst = fake.calls()["agent.list"] ?? 0
+  assert.ok(callsAfterFirst >= 1)
+  // 推送状态变更事件（feed → 缓存）
+  fake.pushEvent({ type: "pane.agent_status_changed", pane_id: "wS:p9", agent_status: "idle", state_change_seq: 5 })
+  await new Promise((r) => setTimeout(r, 200))
+  // 第二轮：缓存命中 → 不再发 agent list
+  const map2 = await adapter.runningMap()
+  assert.equal(map2["sock-9"]?.running, false, "推送的 idle 即时反映")
+  assert.equal(fake.calls()["agent.list"] ?? 0, callsAfterFirst, "缓存命中不再发 agent list")
 })

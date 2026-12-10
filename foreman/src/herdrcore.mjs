@@ -40,6 +40,7 @@ export function resolveSocketPath(explicit = "") {
 
 const CONNECT_TIMEOUT_MS = 5000
 const RECONNECT_BASE_MS = 250
+const RECONNECT_MAX_MS = 8000
 
 export class HerdrCoreClient {
   constructor({ socketPath = "", log = () => {} } = {}) {
@@ -183,6 +184,116 @@ export class HerdrCoreClient {
     return await this.call("session.snapshot", {}, { timeoutMs: 20000 })
   }
 
+  // 事件常驻 feed（feat/herdr-core 阶段二）：长连接订阅 + 断线自动重订阅（指数退避）。
+  // 每次重连成功先回调 onRecover（调用方做 session.snapshot 对账），此后推送帧走 onEvent。
+  // 幂等：已有 feed 时直接返回。close 用返回对象的 .close()。
+  ensureEventFeed({ subscriptions = [{ type: "pane.agent_status_changed" }], onEvent = () => {}, onRecover = () => {} } = {}) {
+    if (this.feed) return this.feed
+    const feed = { closed: false, attempts: 0, subscriptions, onEvent, onRecover, sock: null, client: this }
+    this.feed = feed
+    const run = async () => {
+      while (!feed.closed) {
+        try {
+          await this.#feedOnce(feed)
+          feed.attempts = 0
+        } catch (e) {
+          // #feedOnce 退出=连接断开：清退避后重连
+          this.log?.(`herdr feed 断开（第 ${feed.attempts + 1} 次）：${e.message}`)
+        }
+        if (feed.closed) break
+        feed.attempts++
+        const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** feed.attempts)
+        await new Promise((r) => setTimeout(r, delay))
+      }
+    }
+    run().catch(() => {})
+    feed.close = () => {
+      feed.closed = true
+      try {
+        feed.sock?.destroy()
+      } catch {}
+      this.feed = null
+    }
+    return feed
+  }
+
+  // feed 的单次连接：ack 后常驻推送；断开/ack 失败抛错交给重连循环。
+  #feedOnce(feed) {
+    this.log?.(`feed 尝试连接：${this.#path()}`)
+    return new Promise((resolve, reject) => {
+      const p = this.#path()
+      if (!p || !fs.existsSync(p)) {
+        reject(this.#fail(`socket 不存在：${p || "（未解析到）"}`))
+        return
+      }
+      const subId = `feed_${++this.seq}_${Date.now()}`
+      let buffer = ""
+      let acked = false
+      const subSock = net.connect(p)
+      feed.sock = subSock
+      const finish = (err) => {
+        if (feed.sock !== subSock) return
+        feed.sock = null
+        try {
+          subSock.destroy()
+        } catch {}
+        err ? reject(err) : resolve()
+      }
+      const ackTimer = setTimeout(() => finish(new HerdrCoreError("feed ack 超时", { code: "ack_timeout" })), 10000)
+      subSock.on("data", (chunk) => {
+        buffer += chunk.toString("utf8")
+        let idx
+        while ((idx = buffer.indexOf("\n")) >= 0 && feed.sock === subSock) {
+          const line = buffer.slice(0, idx).trim()
+          buffer = buffer.slice(idx + 1)
+          if (!line) continue
+          let msg
+          try {
+            msg = JSON.parse(line)
+          } catch {
+            continue
+          }
+          if (!acked) {
+            acked = true
+            clearTimeout(ackTimer)
+            if (msg.error) {
+              finish(new HerdrCoreError(String(msg.error.message ?? "feed 订阅被拒"), {
+                code: String(msg.error.code ?? "events_lost"),
+              }))
+              return
+            }
+            feed.attempts = 0
+            try {
+              feed.onRecover()
+            } catch {}
+            continue
+          }
+          if (msg.error) {
+            // ack 之后的 error 帧（如 events_lost）：断开连接交重连循环（重连成功即对账）
+            finish(new HerdrCoreError(String(msg.error.message ?? "feed 收到错误帧"), {
+              code: String(msg.error.code ?? "events_lost"),
+            }))
+            return
+          }
+          try {
+            feed.onEvent(msg)
+          } catch (e) {
+            this.log?.(`herdr socket feed 回调异常：${e.message}`)
+          }
+        }
+      })
+      subSock.on("error", (e) => {
+        clearTimeout(ackTimer)
+        finish(e)
+      })
+      subSock.on("close", () => {
+        clearTimeout(ackTimer)
+        finish(new HerdrCoreError("feed 连接关闭", { code: "feed_closed" }))
+      })
+      subSock.write(`${JSON.stringify({ id: subId, method: "events.subscribe", params: { subscriptions: feed.subscriptions } })}\n`)
+    })
+  }
+
   // 事件订阅：独立长连接。ack 帧确认后推送事件帧走 onEvent；
   // events_lost / 连接断开 → 调 onLost（调用方重订阅并做 snapshot 对账）。
   subscribe(subscriptions, { onEvent = () => {}, onLost = () => {}, ackTimeoutMs = 10000 } = {}) {
@@ -226,6 +337,11 @@ export class HerdrCoreClient {
                 sub.onEvent({ kind: "subscribed", detail: msg.result ?? msg })
               } catch {}
               continue
+            }
+            if (msg.error) {
+              // ack 之后的 error 帧（如 events_lost）：同样断开订阅走 onLost，别当普通事件吞掉
+              this.#lose(sub, subSock, String(msg.error.code ?? "events_lost"))
+              return
             }
             try {
               sub.onEvent(msg)

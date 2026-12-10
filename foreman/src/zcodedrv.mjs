@@ -352,6 +352,8 @@ const HERDR_ERRORS = {
 
 export class ZcodeHerdrDriver extends ZcodeDriverBase {
   #coreFallbackAt = 0
+  #agentCache = new Map() // pane_id → {status, seq, at}：herdr socket 事件推送维护的插件真值缓存
+  #statusChangeCb = null
 
   constructor({ bin = "", herdrBin = "", tuiBin = "", ledger, mode = "yolo", fallbackDir = "", socketPath = "", cleanEnv = false, log = () => {} } = {}) {
     super({ ledger, log })
@@ -367,6 +369,8 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       ? new HerdrCoreClient({ socketPath, log: (...a) => this.log?.(...a) })
       : null
     this.#coreFallbackAt = 0
+    // 事件 feed（feat/herdr-core 阶段二）：agent 状态变化实时推缓存 + 触发回调（service 用它即时唤醒 watch）。
+    if (this.core) this.#startFeed()
     // 权限模式拼进 TUI 启动命令（--mode 是「本次启动生效」旗标，不动 zcode 全局设置）。
     this.mode = String(mode ?? "").trim() || "yolo"
     // env -i 白名单起 TUI（配置 zcode.cleanEnv=true 全局生效；单会话可用 openNew 的 cleanEnv 覆盖）。
@@ -488,22 +492,54 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   // 优先走 herdr socket（feat/herdr-core）；socket 不可用回落 CLI，server 的真实答案（如
   // agent_not_found）照原样上抛，不因降级改变语义。
   async #agentState(paneId) {
+    const cached = this.#agentCache.get(paneId)
+    if (cached && cached.seq > 0) return { status: cached.status, seq: cached.seq }
     if (this.core) {
       try {
-        const a = await this.core.agentGet(paneId)
-        if (!a) return { status: "", seq: 0 }
-        return { status: String(a.agent_status ?? ""), seq: Number(a.state_change_seq ?? 0) }
+        const got = await this.core.agentGet(paneId)
+        if (!got) return { status: "", seq: 0 }
+        const mapped = { status: String(got.agent_status ?? ""), seq: Number(got.state_change_seq ?? 0) }
+        this.#agentCache.set(paneId, { status: mapped.status, seq: mapped.seq, at: Date.now() })
+        return mapped
       } catch (e) {
-        if (e instanceof HerdrCoreError && e.code === "herdr_core_unavailable") {
-          this.#logCoreFallback(`agent get：${e.message}`)
-        } else {
+        if (!(e instanceof HerdrCoreError && e.code === "herdr_core_unavailable")) {
           throw e
         }
+        this.#logCoreFallback(`agent get：${e.message}`)
       }
     }
     const parsed = await this.#json(["agent", "get", paneId], { timeout: 30000 })
     const a = parsed?.result?.agent ?? {}
     return { status: String(a.agent_status ?? ""), seq: Number(a.state_change_seq ?? 0) }
+  }
+
+  // herdr 事件 feed：pane.agent_status_changed 推送 → 更新 #agentCache + 触发回调。
+  #startFeed() {
+    this.core.ensureEventFeed({
+      subscriptions: [{ type: "pane.agent_status_changed" }, { type: "pane.closed" }],
+      onEvent: (e) => {
+        const paneId = String(e.pane_id ?? "")
+        if (!paneId) return
+        if (e.type === "pane.closed") {
+          this.#agentCache.delete(paneId)
+          return
+        }
+        const entry = { status: String(e.agent_status ?? ""), seq: Number(e.state_change_seq ?? 0), at: Date.now() }
+        this.#agentCache.set(paneId, entry)
+        try {
+          this.#statusChangeCb?.({ paneId, status: entry.status, seq: entry.seq })
+        } catch {}
+      },
+      onRecover: () => {
+        // 重连/重订阅成功：断线期间的变化可能漏收，清缓存让下一轮 poll 用 agent list 对账
+        this.#agentCache.clear()
+      },
+    })
+  }
+
+  // 注册 agent 状态变化回调（socket 事件推送驱动；未启用 socket 时不会被调用）。
+  onAgentStatusChange(cb) {
+    this.#statusChangeCb = cb
   }
 
   // socket 降级日志：一分钟最多一条，防止 server 挂掉时刷屏。
@@ -1011,14 +1047,28 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
 
   async runningMap() {
     // pane → 状态一次拿全；pane 消失按没在跑算（条目仍在 map，watch 的 gone 语义是「不在 map」）。
+    const entries = Object.values(this.ledger.data.sessions)
     let states = {}
     if (this.core) {
-      try {
-        const agents = await this.core.agentList()
-        for (const a of agents) states[a.pane_id] = String(a.agent_status ?? "")
-      } catch (e) {
-        if (e instanceof HerdrCoreError && e.code === "herdr_core_unavailable") {
-          this.#logCoreFallback(`agent list：${e.message}`)
+      // 事件缓存优先：feed 推送的 pane.agent_status_changed 实时维护，多数轮次不再发 agent list
+      for (const entry of entries) {
+        const pid = String(entry.paneId ?? "")
+        const c = pid && this.#agentCache.get(pid)
+        if (c) states[pid] = c.status
+      }
+      // 缓存没覆盖到的 pane（新开/漏事件）→ 一次 agent list 对账，结果回填缓存
+      const missing = entries.some((e) => e.paneId && states[String(e.paneId)] === undefined)
+      if (missing) {
+        try {
+          const agents = await this.core.agentList()
+          for (const a of agents) {
+            states[a.pane_id] = String(a.agent_status ?? "")
+            this.#agentCache.set(a.pane_id, { status: states[a.pane_id], seq: Number(a.state_change_seq ?? 0), at: Date.now() })
+          }
+        } catch (e) {
+          if (e instanceof HerdrCoreError && e.code === "herdr_core_unavailable") {
+            this.#logCoreFallback(`agent list：${e.message}`)
+          }
         }
       }
     }
@@ -1029,7 +1079,6 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
         for (const a of parsed?.result?.agents ?? []) states[a.pane_id] = String(a.agent_status ?? "")
       } catch {}
     }
-    const entries = Object.values(this.ledger.data.sessions)
     const tracked = (entry) => this.blocking.has(entry.key) || this.pollers.has(entry.key) || this.queued.has(entry.key)
     // 批量轮次真值（2026-12-10）：db 先行，单查询防 N 次 sqlite3——失败轮不在跑、开着=在跑，
     // herdr 插件的 working 只在 db 不可用（unknown）时才采信（Turn failed 后它可能长期报 working）。
