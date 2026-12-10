@@ -185,28 +185,36 @@ export class HerdrCoreClient {
   }
 
   // 事件常驻 feed（feat/herdr-core 阶段二）：长连接订阅 + 断线自动重订阅（指数退避）。
+  // subscriptions 可传函数（每次尝试现算——清单里的死条目由 onError 剪枝后即时免退避重试）。
   // 每次重连成功先回调 onRecover（调用方做 session.snapshot 对账），此后推送帧走 onEvent。
   // 幂等：已有 feed 时直接返回。close 用返回对象的 .close()。
-  ensureEventFeed({ subscriptions = [{ type: "pane.agent_status_changed" }], onEvent = () => {}, onRecover = () => {} } = {}) {
+  ensureEventFeed({ subscriptions = [{ type: "pane.agent_status_changed" }], onEvent = () => {}, onRecover = () => {}, onError = null } = {}) {
     if (this.feed) return this.feed
-    const feed = { closed: false, attempts: 0, subscriptions, onEvent, onRecover, sock: null, client: this }
+    const feed = { closed: false, attempts: 0, subscriptions, onEvent, onRecover, onError, sock: null, client: this }
     this.feed = feed
     const run = async () => {
       while (!feed.closed) {
+        const subs = typeof feed.subscriptions === "function" ? feed.subscriptions() : feed.subscriptions
+        let immediate = false
         try {
-          await this.#feedOnce(feed)
+          await this.#feedOnce({ ...feed, subscriptions: subs })
           feed.attempts = 0
         } catch (e) {
-          // #feedOnce 退出=连接断开：清退避后重连
+          // #feedOnce 退出=连接断开或订阅被拒：清退避后重连
           this.log?.(`herdr feed 断开（第 ${feed.attempts + 1} 次）：${e.message}`)
+          if (typeof feed.onError === "function") {
+            try {
+              immediate = feed.onError(e) === true
+            } catch {}
+          }
         }
         if (feed.closed) break
         feed.attempts++
-        const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** feed.attempts)
-        await new Promise((r) => setTimeout(r, delay))
+        const delay = immediate ? 0 : Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** feed.attempts)
+        if (delay > 0) await new Promise((r) => setTimeout(r, delay))
       }
     }
-    run().catch(() => {})
+    run().catch((e) => console.error(`[dbg] run() 终止：${e?.stack || e}`))
     feed.close = () => {
       feed.closed = true
       try {

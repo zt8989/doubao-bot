@@ -354,6 +354,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   #coreFallbackAt = 0
   #agentCache = new Map() // pane_id → {status, seq, at}：herdr socket 事件推送维护的插件真值缓存
   #statusChangeCb = null
+  #deadPanes = new Set() // feed 订阅时被 server 判「not found」的 pane：剪出订阅清单
 
   constructor({ bin = "", herdrBin = "", tuiBin = "", ledger, mode = "yolo", fallbackDir = "", socketPath = "", cleanEnv = false, log = () => {} } = {}) {
     super({ ledger, log })
@@ -516,7 +517,17 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   // herdr 事件 feed：pane.agent_status_changed 推送 → 更新 #agentCache + 触发回调。
   #startFeed() {
     this.core.ensureEventFeed({
-      subscriptions: this.#feedSubsFor(),
+      subscriptions: () => this.#feedSubsFor(),
+      onError: (e) => {
+        // 订阅清单里有死 pane（server 判 not found 整单拒绝）：剪枝并立即免退避重试
+        const m = /pane (\S+) not found/i.exec(String(e.message ?? ""))
+        if (m) {
+          this.#deadPanes.add(m[1])
+          this.#logCoreFallback(`feed 订阅剪除死 pane：${m[1]}`)
+          return true
+        }
+        return false
+      },
       onEvent: (e) => {
         const paneId = String(e.pane_id ?? "")
         if (!paneId) return
@@ -542,7 +553,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   #feedSubsFor() {
     const ids = Object.values(this.ledger.data.sessions)
       .map((e) => String(e.paneId ?? "").trim())
-      .filter(Boolean)
+      .filter((id) => id && !this.#deadPanes.has(id))
     return [
       ...ids.map((id) => ({ type: "pane.agent_status_changed", pane_id: id })),
       { type: "pane.closed" },
@@ -553,6 +564,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   #refreshFeedSubs() {
     const feed = this.core?.feed
     if (!feed) return
+    this.#deadPanes.clear()
     feed.subscriptions = this.#feedSubsFor()
     try {
       feed.sock?.destroy()
