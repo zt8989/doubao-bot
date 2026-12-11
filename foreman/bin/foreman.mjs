@@ -16,6 +16,7 @@ import { DwsDriver } from "../src/dwsdrv.mjs"
 import { acquireLock, releaseLock, runRound, issueKey } from "../src/orchestrator.mjs"
 import { git, branchExists } from "../src/gitx.mjs"
 import { ensureService, callRaw, ServiceError, resolvePort, resolveTarget, portFileOf, readPortFile } from "../src/svclient.mjs"
+import { Command } from "commander"
 import { startServer, pingOnce, DEPRECATED_COMMANDS } from "../src/service.mjs"
 
 // 废弃命令告警（2026-12-11 用量统计）：stderr 一行，不影响执行；观察期后整条删除。
@@ -392,7 +393,8 @@ async function cmdPr(pos, flags) {
       repo, number,
       issue: Number(strFlag(flags.issue)) || 0,
       style: strFlag(flags.style) || undefined,
-      deleteBranch: flags["no-delete-branch"] ? false : undefined,
+      // commander 的 --no-delete-branch 落在 opts.deleteBranch === false
+      deleteBranch: flags.deleteBranch === false ? false : undefined,
       // 用户当面验收过、明确回了「合并」：带上 --approved-by <人>，UI 验收闸门认这条。
       approvedBy: strFlag(flags["approved-by"]),
       ui: flags.ui === true,
@@ -904,7 +906,8 @@ async function cmdOrch(pos, flags) {
 function callerOrchestrator(flags = {}) {
   const explicit = String(flags.orchestrator ?? flags.orch ?? "").trim()
   if (explicit) return explicit
-  if (truthy(flags["no-orchestrator"])) return ""
+  // commander 的 --no-orchestrator 落在 opts.orchestrator === false
+  if (flags.orchestrator === false || truthy(flags["no-orchestrator"])) return ""
   return String(process.env.MCP_VM_CONVERSATION_ID ?? "").trim()
 }
 
@@ -1063,100 +1066,345 @@ function callerOrchestratorArg(flags = {}) {
   return who ? { orchestrator: who } : {}
 }
 
-async function main() {
-  const argv = process.argv.slice(2)
-  if (!argv.length || ["-h", "--help", "help"].includes(argv[0])) return process.stdout.write(HELP)
-  const { pos, flags } = parseArgs(argv, { c: "config" })
-  const cmd = pos.shift()
+// ---- commander 命令树（2026-12-12 起替代手写分发：命令冲突在注册期即报错，help 自动生成）----
 
-  // 除 serve / help / stop 外，所有子命令启动先握手（--no-service 或 cfg.service.enabled===false 时跳过）。
-  // stop 不握手：服务没起也要能执行（清理陈旧 pid/port 文件）。
-  if (!["serve", "help", "stop"].includes(cmd)) {
-    const cfg = loadConfig(flags.config)
-    const noService = truthy(flags["no-service"])
-    if (!noService && cfg.service?.enabled !== false) {
-      try {
-        await ensureService({ cfg, noService: false })
-      } catch (e) {
-        const msg = e instanceof ServiceError ? e.message : String(e.message || e)
-        process.stderr.write(`✗ foreman 服务没起来：${msg}\n`)
-        process.stderr.write(`  手动起：foreman serve\n  看日志：cat ${cfg.service.logFile}\n`)
-        process.exit(1)
-      }
-    }
+const program = new Command()
+program
+  .name("foreman")
+  .description("接单编排 + 常驻服务（gitea REST + 会话载体 + herdr）")
+  .option("-c, --config <path>", "配置文件路径")
+  .option("--no-service", "跳过自动握手与拉起（逃生口）")
+
+// 握手：除 serve / stop / legacy-help 外，所有子命令先确保服务在跑（--no-service 或 service.enabled=false 跳过）。
+program.hook("preAction", async (thisCommand, actionCommand) => {
+  if (["serve", "stop", "legacy-help"].includes(actionCommand.name())) return
+  const opts = thisCommand.opts()
+  const noService = opts.service === false
+  const cfg = loadConfig(opts.config)
+  if (noService || cfg.service?.enabled === false) return
+  try {
+    await ensureService({ cfg, noService: false })
+  } catch (e) {
+    const msg = e instanceof ServiceError ? e.message : String(e.message || e)
+    process.stderr.write(`✗ foreman 服务没起来：${msg}\n`)
+    process.stderr.write(`  手动起：foreman serve\n  看日志：cat ${cfg.service.logFile}\n`)
+    process.exit(1)
   }
+})
 
-  switch (cmd) {
-    case "serve":
-      return cmdServe(pos, flags)
-    case "stop":
-      return cmdStop(pos, flags)
-    case "ping":
-      return cmdPing(pos, flags)
-    case "roles":
-      return cmdRoles(pos, flags)
-    case "status":
-      return cmdStatus(pos, flags)
-    case "watch":
-      return cmdWatch(pos, flags)
-    case "ws":
-      return cmdWs(pos, flags)
-    case "pr":
-      return cmdPr(pos, flags)
-    case "issue":
-      return cmdIssue(pos, flags)
-    case "run":
-      return cmdRun(pos, flags)
-    case "orch":
-      return cmdOrch(pos, flags)
-    case "session":
-      return cmdSession(pos, flags)
-    case "steer":
-      return cmdSteer(pos, flags)
-    case "hand":
-      return cmdHand(pos, flags)
-    case "report":
-      return cmdTaskReport(pos, flags)
-    case "task":
-      return cmdTask(pos, flags)
-    case "build":
-      return cmdBuild(pos, flags)
-    case "route":
-    case "router":
-    case "inspect":
-      return cmdRoute(pos, flags)
-    case "inbox":
-      return cmdInbox(pos, flags)
-    case "send":
-      return cmdSend(pos, flags)
-    case "outbox":
-      return cmdOutbox(pos, flags)
-    case "worker":
-      return cmdWorker(pos, flags)
-    case "clean":
-      return cmdClean(pos, flags)
-    case "pickup":
-      return cmdPickup(pos, flags)
-    case "service":
-      return cmdService(pos, flags)
-    case "tasks":
-      return cmdTasks(pos, flags)
-    case "sessions":
-      return cmdSessions(pos, flags)
-    case "retry":
-      return cmdRetry(pos, flags)
-    case "mail":
-      return cmdMail(pos, flags)
-    case "doctor":
-      return cmdDoctor(pos, flags)
-    case "help":
-      return process.stdout.write(HELP)
-    default:
-      throw new Error(`未知命令：${cmd}（foreman help 看用法）`)
-  }
-}
+program
+  .command("serve")
+  .description("前台起服务；--daemon 后台起，父进程等握手成功后返回")
+  .option("--daemon", "后台起服务")
+  .action((_o, cmd) => cmdServe([], { ...program.opts(), ...cmd.opts() }))
 
-main().catch((e) => {
-  process.stderr.write(`✗ ${e.message}\n`)
+program
+  .command("stop")
+  .description("收口在跑的服务（服务没起就清理陈旧 pid/port 文件）")
+  .action((_o, cmd) => cmdStop([], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("ping")
+  .description("问服务状态")
+  .action((_o, cmd) => cmdPing([], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("roles")
+  .description("列出全部岗位：~/.foreman/agents/ 下的 <名称>.md 即岗位")
+  .action((_o, cmd) => cmdRoles([], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("status")
+  .description("问服务状态（含 watcher 明细）")
+  .action((_o, cmd) => cmdStatus([], { ...program.opts(), ...cmd.opts() }))
+
+const watch = program.command("watch").description("登记监听：收工 task.update 投给归属会话")
+watch
+  .command("add <target>")
+  .description("登记一条监听（target 是会话 id 或侧边栏标题）")
+  .option("--notify <target>", "结论回投目标（默认回落 router）")
+  .option("--repo <owner/name>", "绑定工单仓")
+  .option("--number <N>", "绑定工单号", Number)
+  .option("--orchestrator <id|标题>", "显式指定调用方会话")
+  .option("--no-orchestrator", "关掉 MCP_VM_CONVERSATION_ID 自动识别")
+  .action((target, opts, cmd) => cmdWatch(["add", target], { ...program.opts(), ...cmd.opts() }))
+watch
+  .command("list")
+  .description("看登记")
+  .action((_o, cmd) => cmdWatch(["list"], { ...program.opts(), ...cmd.opts() }))
+watch
+  .command("rm <target>")
+  .description("删一条监听")
+  .action((target, opts, cmd) => cmdWatch(["rm", target], { ...program.opts(), ...cmd.opts() }))
+watch
+  .command("poll")
+  .description("立刻跑一轮（取证排障用）")
+  .action((_o, cmd) => cmdWatch(["poll"], { ...program.opts(), ...cmd.opts() }))
+
+const ws = program.command("ws").description("一工程一工作区（幂等）；执行会话不许跨目录改")
+ws
+  .command("add")
+  .description("建工作区/分支，自动回写工单右侧分支；门禁按 5 个准入标签分类报错")
+  .requiredOption("--repo <工程名|owner/name>", "工程")
+  .requiredOption("--issue <owner/name>#<单号>", "工单")
+  .option("--base <基线>", "基线（不写取配置 repos[].base）")
+  .option("--force", "显式绕过标签门禁（只有决策者本人该用）")
+  .option("--automation", "自动化流程专用：请求不执行、路由给 router agent 决策")
+  .action((opts, cmd) => cmdWs(["add"], { ...program.opts(), ...cmd.opts() }))
+ws
+  .command("list")
+  .requiredOption("--issue <owner/name>#<单号>", "工单")
+  .description("看这条工单已经开了哪几个工程的工作区")
+  .action((opts, cmd) => cmdWs(["list"], { ...program.opts(), ...cmd.opts() }))
+
+const pr = program.command("pr").description("PR 监听与操作（pr open/merge 是唯一入口）")
+pr.command("list").description("看 PR 监听账本（哪些 PR 见过/已通知）").action((_o, cmd) => cmdPr(["list"], { ...program.opts(), ...cmd.opts() }))
+pr.command("poll").description("立刻扫一轮 PR，候选写入 router agent Inbox").action((_o, cmd) => cmdPr(["poll"], { ...program.opts(), ...cmd.opts() }))
+pr.command("assign <N>")
+  .requiredOption("--repo <owner/name>", "仓库")
+  .description("路由智能体分配一条他人 PR 给合并助手")
+  .action((n, opts, cmd) => cmdPr(["assign", n], { ...program.opts(), ...cmd.opts() }))
+pr.command("open")
+  .description("建 PR（agent 与人共用唯一入口，账本/控制台才记得到）")
+  .requiredOption("--repo <owner/name>", "仓库")
+  .option("--base <基线>", "基线（不写取配置 repos[].base）")
+  .requiredOption("--head <分支>", "分支")
+  .requiredOption("--title <标题>", "标题")
+  .option("--body <正文>", "正文")
+  .option("--issue <单号>", "关联工单号", Number)
+  .option("--issue-repo <owner/name>", "工单所在仓库（跨工程单）")
+  .option("--ui", "声明这条 PR 改了界面（不写按 worktree diff 自动认）")
+  .action((opts, cmd) => cmdPr(["open"], { ...program.opts(), ...cmd.opts() }))
+pr.command("merge <N>")
+  .requiredOption("--repo <owner/name>", "仓库")
+  .option("--issue <单号>", "关联工单号", Number)
+  .option("--style <merge|rebase|squash>", "合并方式")
+  .option("--no-delete-branch", "合并后不删分支")
+  .option("--approved-by <人>", "用户当面验收过并明确回复「合并」时带上")
+  .option("--ui", "声明这条 PR 改了界面")
+  .description("合并 PR（先核对关联工单再合；失败回理由；只合并不动工作区）")
+  .action((n, opts, cmd) => cmdPr(["merge", n], { ...program.opts(), ...cmd.opts() }))
+
+const issue = program.command("issue").description("工单（建单一条龙 / 评论 / 关单 / 本地完成）")
+issue
+  .command("create")
+  .requiredOption("--repo <owner/name>", "仓库")
+  .requiredOption("--title <标题>", "标题")
+  .option("--body <正文>", "正文")
+  .option("--ws", "建完单立刻开工单所在仓的工作区")
+  .argument("[words...]", "（不用 --title 时把标题写成位置参数）")
+  .action((words, opts, cmd) => cmdIssue(["create", ...words], { ...program.opts(), ...cmd.opts() }))
+issue
+  .command("comment <N>")
+  .requiredOption("--repo <owner/name>", "仓库")
+  .requiredOption("--body <正文>", "评论正文")
+  .description("评论工单")
+  .action((n, opts, cmd) => cmdIssue(["comment", n], { ...program.opts(), ...cmd.opts() }))
+issue
+  .command("close <N>")
+  .requiredOption("--repo <owner/name>", "仓库")
+  .description("关单（用这个命令才会记账）")
+  .action((n, opts, cmd) => cmdIssue(["close", n], { ...program.opts(), ...cmd.opts() }))
+issue
+  .command("settle <N>")
+  .requiredOption("--repo <owner/name>", "仓库")
+  .requiredOption("--note <完成依据>", "完成依据")
+  .description("仅本地完成（不关远端、不清工作区）")
+  .action((n, opts, cmd) => cmdIssue(["settle", n], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("run")
+  .description("扫描可接工单，逐条投 router（必须在服务里跑）")
+  .option("--repo <名字|owner/name>", "只扫这个仓")
+  .option("--dry-run", "只看不接")
+  .action((opts, cmd) => cmdRun([], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("orch")
+  .description("看每条编排会话绑了哪些工作会话、最近 steer 了什么")
+  .option("--name <名称>", "编排会话名")
+  .action((opts, cmd) => cmdOrch(["show"], { ...program.opts(), ...cmd.opts() }))
+
+const session = program.command("session").description("独立工作会话（yolo 不卡审批）：开 / 看历史 / 归档")
+session
+  .command("open")
+  .description("开独立工作会话（收工结论自动进 Inbox 投给发起方）")
+  .requiredOption("--role <岗位名>", "岗位=~/.foreman/agents/<岗位名>.md（外置，运行时可加）")
+  .option("--task <已存在的task名称>", "关联 task（正交：先 task new --memo <Goal>；工单挂 task 上）")
+  .option("--repo <worktree绝对路径>", "worktree 路径（编码岗）")
+  .option("--cwd <普通目录绝对路径>", "现成目录（reviewer/researcher/acceptance）")
+  .requiredOption("--task-file <任务包绝对路径>", "任务包文件")
+  .option("--name <会话名>", "自定义会话名")
+  .option("--notify <会话名|convId>", "结论回投目标（默认=发起方）")
+  .option("--clean-env", "干净环境起会话")
+  .action((opts, cmd) => cmdSession(["open"], { ...program.opts(), ...cmd.opts() }))
+session
+  .command("history <target>")
+  .description("读任意会话历史（researcher 复盘/找优化用）")
+  .option("--max-chars <字数>", "转录限长（默认 60000，超长留头尾）", Number)
+  .action((target, opts, cmd) => cmdSession(["history", target], { ...program.opts(), ...cmd.opts() }))
+session
+  .command("archive <target>")
+  .description("归档一条工作/监听会话（router 现役会话拒绝，走 /clear 轮换）")
+  .action((target, opts, cmd) => cmdSession(["archive", target], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("steer <会话名|convId>")
+  .requiredOption("--text <续说内容>", "续说内容")
+  .description("把审查意见等续说给既有工作会话（输入排队立即返回）")
+  .action((target, opts, cmd) => cmdSteer([target], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("hand <owner/name>#<单号>")
+  .description("把工单投给 router agent（唯一编排者，接单入口）")
+  .option("--confirm", "工单没指派给自己时二次确认")
+  .action((ref, opts, cmd) => cmdHand([ref], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("report")
+  .description("task report 别名：主动把结论推一条进 Inbox（投给发起方）")
+  .option("--text <结论>", "结论正文")
+  .option("--file <结论文档>", "结论文档路径")
+  .option("--session <会话名|convId>", "会话身份（默认从 HERDR_PANE_ID 解析）")
+  .action((opts, cmd) => cmdTaskReport([], { ...program.opts(), ...cmd.opts() }))
+
+const task = program.command("task").description("显式 task 账本：一个 task 串多个 agent 与多张工单（Goal 必填，工单可选，落库重启不失效）")
+task
+  .command("new <名称>")
+  .requiredOption("--memo <Goal 一句话目标>", "Goal（必填）")
+  .option("--issue <repo#N>[,...]", "关联工单（可选）")
+  .option("--agent <会话名>", "预绑 agent（可选）")
+  .description("创建 task")
+  .action((name, opts, cmd) => cmdTask(["new", name], { ...program.opts(), ...cmd.opts() }))
+task
+  .command("memo <名称>")
+  .requiredOption("--text <备忘>", "备忘内容")
+  .description("更新 memo（重启不失效）")
+  .action((name, opts, cmd) => cmdTask(["memo", name], { ...program.opts(), ...cmd.opts() }))
+task
+  .command("bind <名称>")
+  .option("--agent <会话名>", "要绑的 agent 会话")
+  .option("--issue <repo#N>", "要绑的工单")
+  .description("把 agent/工单绑进 task")
+  .action((name, opts, cmd) => cmdTask(["bind", name], { ...program.opts(), ...cmd.opts() }))
+task
+  .command("unbind <名称>")
+  .option("--agent <会话名>", "要解绑的 agent 会话")
+  .option("--issue <repo#N>", "要解绑的工单")
+  .description("从 task 解绑 agent/工单")
+  .action((name, opts, cmd) => cmdTask(["unbind", name], { ...program.opts(), ...cmd.opts() }))
+task
+  .command("list")
+  .option("--state <open|closed>", "按状态过滤")
+  .description("列出 task")
+  .action((opts, cmd) => cmdTask(["list"], { ...program.opts(), ...cmd.opts() }))
+task
+  .command("show <名称>")
+  .description("看单个 task")
+  .action((name, opts, cmd) => cmdTask(["show", name], { ...program.opts(), ...cmd.opts() }))
+task
+  .command("close <名称>")
+  .description("一键收摊：串联关闭全部绑定 agent（进程+工作区）与工单；memo 留档")
+  .action((name, opts, cmd) => cmdTask(["close", name], { ...program.opts(), ...cmd.opts() }))
+task
+  .command("report")
+  .option("--text <结论>", "结论正文")
+  .option("--file <结论文档>", "结论文档路径")
+  .option("--session <会话名|convId>", "会话身份（默认从 HERDR_PANE_ID 解析）")
+  .description("主动把结论推一条进 Inbox（投给发起方；与轮询同源指纹免重）")
+  .action((opts, cmd) => cmdTask(["report"], { ...program.opts(), ...cmd.opts() }))
+
+const build = program.command("build").description("目录级构建互斥锁")
+build
+  .command("run")
+  .requiredOption("--cmd <构建/测试命令>", "要包壳执行的命令")
+  .option("--cwd <目录>", "目标目录（默认当前目录）")
+  .option("--wait-minutes <分钟>", "等锁时长（默认 90 分钟）", Number)
+  .option("--session <会话名>", "持有者会话名（默认从 HERDR_PANE_ID 解析）")
+  .description("拿目录锁才开跑，退出自动释放；持锁者死掉由等锁者接管")
+  .action((opts, cmd) => cmdBuild(["run"], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("inbox list")
+  .option("--limit <N>", "条数（默认 100）", Number)
+  .description("看事件、Schedule 与 pending/done/dropped 计数")
+  .action((opts, cmd) => cmdInbox(["list"], { ...program.opts(), ...cmd.opts() }))
+
+const send = program.command("send").description("统一外发：邮件 / 飞书 / 微信（经 Outbox 持久投递）")
+send.option("--type <mail|lark|feishu|wechat>", "通道").option("--to <邮箱>", "收件人").option("--subject <主题>", "主题").option("--body <正文>", "正文").option("--session-id <会话ID>", "回投会话").option("--chat-id <id>", "会话/发送者 id").option("--user-id <id>", "用户 id").option("--text <正文>", "纯文本").option("--markdown <正文>", "markdown 正文").option("--dedupe-key <键>", "去重键")
+  .action((opts, cmd) => cmdSend([], { ...program.opts(), ...cmd.opts() }))
+
+const outbox = program.command("outbox").description("Outbox 队列（Dispatcher 自动消费）")
+outbox.command("list").option("--limit <N>", "条数", Number).option("--status <状态>", "状态过滤").option("--channel <通道>", "通道过滤").description("看队列").action((opts, cmd) => cmdOutbox(["list"], { ...program.opts(), ...cmd.opts() }))
+outbox.command("run").description("手动让 Dispatcher 消费一轮（排障用）").action((opts, cmd) => cmdOutbox(["run"], { ...program.opts(), ...cmd.opts() }))
+
+program.command("worker run").description("手动让 Worker 消费一轮（排障用）").action((_o, cmd) => cmdWorker(["run"], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("clean [owner/repo#单号]")
+  .option("--all", "清所有终端态工单残留（与单条互斥）")
+  .option("--remote", "只做远端收尾（关单摘标签）")
+  .option("--local", "只做本地收尾（工作区/监听/归档）")
+  .option("--orchestrator <id|标题>", "显式指定调用方会话（收摊放过它）")
+  .option("--no-orchestrator", "关掉 MCP_VM_CONVERSATION_ID 自动识别")
+  .description("合并关单后清 worktree、本地分支、工作会话与编排会话（幂等）")
+  .action((ref, opts, cmd) => cmdClean([ref ?? ""], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("pickup")
+  .description("手动催一轮自动巡检（服务按 pickup 配置捞一轮单）")
+  .action((_o, cmd) => cmdPickup([], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("service restart")
+  .option("--safe", "无在跑会话才重启（有就拒绝并列出会话名）")
+  .option("--wait", "等安全窗口自动重启")
+  .option("--timeout <分钟>", "等安全窗口的时长（默认 120 分钟）", Number)
+  .description("重启服务")
+  .action((opts, cmd) => cmdService(["restart"], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("tasks")
+  .option("--json", "输出 JSON")
+  .description("已分配会话的实时状态与父子树（工单仅作节点元数据）")
+  .action((opts, cmd) => cmdTasks([], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("sessions")
+  .description("zcode 载体会话账本：名字/状态/回复尾部 + zcode --resume 打开命令")
+  .action((_o, cmd) => cmdSessions([], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("retry <仓库名|owner/name> <工单号>")
+  .description("重置一条处理过的工单（attempts 清零）")
+  .action((target, n, opts, cmd) => cmdRetry([target, n], { ...program.opts(), ...cmd.opts() }))
+
+const mail = program.command("mail").description("UI 验收邮件：发信给 testers、按筛选 ID 认回复、就地合并")
+mail.command("request <owner/repo>#<N>")
+  .option("--url <PR链接>", "PR 链接").option("--issue <owner/repo>#<N>", "工单").option("--title <标题>", "标题")
+  .description("发验收邮件")
+  .action((key, opts, cmd) => cmdMail(["request", key], { ...program.opts(), ...cmd.opts() }))
+mail.command("poll").description("拉一轮回复").action((_o, cmd) => cmdMail(["poll"], { ...program.opts(), ...cmd.opts() }))
+mail.command("requests").description("看未决验收请求").action((_o, cmd) => cmdMail(["requests"], { ...program.opts(), ...cmd.opts() }))
+mail.command("approve <owner/repo>#<N>").option("--by <人>", "验收人").option("--note <说明>", "说明").description("记验收通过（就地合并）").action((key, opts, cmd) => cmdMail(["approve", key], { ...program.opts(), ...cmd.opts() }))
+mail.command("reject <owner/repo>#<N>").option("--by <人>", "验收人").option("--note <原因>", "原因").description("记验收不通过").action((key, opts, cmd) => cmdMail(["reject", key], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("doctor")
+  .option("--start", "顺带探活执行载体")
+  .description("体检：dws/gitea/herdr/仓库基线/邮件通道")
+  .action((opts, cmd) => cmdDoctor([], { ...program.opts(), ...cmd.opts() }))
+
+program
+  .command("legacy-help")
+  .description("旧版完整说明（执行载体 / 主智能体来源 / 测试环境）")
+  .action(() => process.stdout.write(HELP))
+
+// 裸调用（无子命令）= 打 commander 帮助
+program.action(() => program.outputHelp())
+
+program.parseAsync(process.argv).catch((e) => {
+  process.stderr.write(`✗ ${e.message}
+`)
   process.exit(1)
 })
