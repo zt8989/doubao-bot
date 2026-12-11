@@ -61,6 +61,8 @@ export function classifyInboundWeChat(cfg, msg = {}) {
 }
 
 export class WeChatGateway {
+  #starting = null // bot.run()（login+start）的后台句柄：首次绑定停在等扫码也不挡调用方
+
   constructor({ cfg, ctx, log = () => {} } = {}) {
     this.cfg = cfg
     this.ctx = ctx
@@ -131,12 +133,20 @@ export class WeChatGateway {
       this.status.error = String(e?.message || e)
       this.log(`微信通道错误：${e?.message || e}`)
     })
+    bot.on("login", () => {
+      // 登录完成（扫码确认或凭据恢复）：清掉二维码，面板回到已连接态。
+      this.status.loginState = "ok"
+      this.status.qrUrl = ""
+      this.status.error = ""
+      this.log("微信登录完成")
+    })
     bot.on("session:expired", () => {
       this.status.loginState = "expired"
       this.log("微信会话过期（iLink -14），SDK 自动重登中…")
     })
     bot.on("session:restored", () => {
       this.status.loginState = "ok"
+      this.status.qrUrl = ""
       this.status.error = ""
       this.log("微信会话已恢复（免扫码）")
     })
@@ -146,15 +156,25 @@ export class WeChatGateway {
     bot.on("poll:start", () => {
       if (this.status.loginState === "ok") this.status.running = true
     })
+    bot.on("close", () => {
+      this.status.running = false
+    })
     bot.onMessage((msg) => this.onMessage(msg))
-    // 有凭据自动恢复（login 秒回）；首次绑定走到 onQrUrl 等人扫码。
-    await bot.login()
-    this.status.loginState = "ok"
-    this.status.qrUrl = ""
-    this.status.error = ""
-    await bot.start()
-    this.status.running = true
-    this.log(`微信通道已启动：私聊 ${this.wechatCfg.allowUsers.length ? this.wechatCfg.allowUsers.length + " 人白名单" : "放行"}（iLink 长轮询，凭据在 ${this.dataDir}）`)
+    // login+start 后台跑：首次绑定要人扫码（SDK 会停在等扫码几分钟），绝不能把服务启动
+    // /面板保存卡在這里——进度全在 status（need-scan → scanned → ok）里，view()/控制台消费。
+    this.#starting = bot
+      .run()
+      .then(() => {
+        this.status.loginState = "ok"
+        this.status.qrUrl = ""
+        this.status.running = true
+        this.log(`微信通道已启动：私聊 ${this.wechatCfg.allowUsers.length ? this.wechatCfg.allowUsers.length + " 人白名单" : "放行"}（iLink 长轮询，凭据在 ${this.dataDir}）`)
+      })
+      .catch((e) => {
+        this.status.error = String(e?.message || e)
+        this.status.running = false
+        this.log(`微信通道启动失败：${e?.message || e}`)
+      })
   }
 
   stop() {
@@ -162,6 +182,7 @@ export class WeChatGateway {
       this.bot?.stop?.()
     } catch {}
     this.status.running = false
+    return this.#starting?.finally?.(() => {}) ?? Promise.resolve()
   }
 
   view() {
