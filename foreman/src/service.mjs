@@ -2570,10 +2570,48 @@ export function boundInitiators(book) {
   return [...m.entries()].map(([convId, issues]) => ({ convId, issues }))
 }
 
+// 废弃命令名单（2026-12-11 用量统计后标记）：执行照旧但每次进日志；观察期内仍无使用就整条删除。
+// 依据=~/.foreman/cmd-usage.json 与 zcode 会话库全量历史（agent 调用），零使用或数周前个位数使用。
+export const DEPRECATED_COMMANDS = new Map([
+  ["workflow", "0 使用（引擎视图走 /api/snapshot；pause/resume 从未用过）"],
+  ["mail request", "0 使用；mail 定时调度已停用"],
+  ["mail poll", "0 使用；mail 定时调度已停用"],
+  ["mail requests", "0 使用；mail 定时调度已停用"],
+  ["mail approve", "0 使用；mail 定时调度已停用"],
+  ["mail reject", "0 使用；mail 定时调度已停用"],
+  ["pickup", "0 CLI 使用（自动巡检调度仍在内部跑，仅弃用手动入口）"],
+  ["poll", "0 CLI 使用（主轮询由调度内部跑，仅弃用手动入口）"],
+  ["orch show", "2 次，最近 2026-11-23"],
+  ["outbox run", "1 次，2026-11-23（Dispatcher 本来就自动消费）"],
+])
+
 export async function handleRequest(ctx, req) {  const id = req?.id
   const ok = (extra) => ({ id, ok: true, ...extra })
   const fail = (error, message) => ({ id, ok: false, error, message })
   const cmd = String(req?.cmd ?? "")
+  // 用量账 + 废弃告警：每个 RPC 记一笔（ping 除外），废弃命令额外进日志。
+  // 记账失败绝不影响命令执行——这是统计辅助，不是关键路径。
+  try {
+    if (cmd && cmd !== "ping") {
+      const usageFile = ctx?.cfg?.stateFile
+        ? path.join(path.dirname(ctx.cfg.stateFile), "cmd-usage.json")
+        : ""
+      if (usageFile) {
+        let usage = {}
+        try { usage = JSON.parse(fs.readFileSync(usageFile, "utf8")) } catch {}
+        const rec = usage[cmd] ?? { n: 0 }
+        rec.n += 1
+        rec.lastAt = nowIso()
+        usage[cmd] = rec
+        const tmp = `${usageFile}.tmp`
+        fs.writeFileSync(tmp, JSON.stringify(usage, null, 2))
+        fs.renameSync(tmp, usageFile)
+      }
+    }
+    if (DEPRECATED_COMMANDS.has(cmd)) {
+      ctx?.log?.(`[废弃] ${cmd}：${DEPRECATED_COMMANDS.get(cmd)}；观察期后删除`)
+    }
+  } catch {}
 
   if (cmd === "ping") {
     return ok({

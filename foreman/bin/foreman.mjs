@@ -16,7 +16,13 @@ import { DwsDriver } from "../src/dwsdrv.mjs"
 import { acquireLock, releaseLock, runRound, issueKey } from "../src/orchestrator.mjs"
 import { git, branchExists } from "../src/gitx.mjs"
 import { ensureService, callRaw, ServiceError, resolvePort, resolveTarget, portFileOf, readPortFile } from "../src/svclient.mjs"
-import { startServer, pingOnce } from "../src/service.mjs"
+import { startServer, pingOnce, DEPRECATED_COMMANDS } from "../src/service.mjs"
+
+// 废弃命令告警（2026-12-11 用量统计）：stderr 一行，不影响执行；观察期后整条删除。
+function warnDeprecated(rpcCmd) {
+  const reason = DEPRECATED_COMMANDS.get(String(rpcCmd ?? ""))
+  if (reason) console.error(`⚠ [废弃] foreman ${rpcCmd}：${reason}（仍会执行；长期无使用将删除）`)
+}
 import { sessionTasks, formatSessionTasks } from "../src/tasktree.mjs"
 import { safeRestartDecision, waitForSafeWindow, tasksSnapshot } from "../src/restart.mjs"
 import { makeSessionAdapter } from "../src/workflow/adapters/session.mjs"
@@ -304,6 +310,7 @@ async function cmdWatch(pos, flags) {
     return out({ ok: true, ...r })
   }
   if (sub === "poll") {
+    warnDeprecated("poll")
     const r = await callRaw(resolveTarget(cfg), { id: "cli", cmd: "poll" }, 60000)
     return out({ ok: true, ...r })
   }
@@ -420,6 +427,7 @@ async function cmdWorkflow(pos, flags) {
   const sub = pos.shift() || "view"
   if (!["view", "pause", "resume"].includes(sub)) throw new Error("用法：foreman workflow view | pause <节点> | resume <节点>")
   const req = { id: "cli", cmd: "workflow", action: sub === "view" ? "view" : sub }
+  warnDeprecated("workflow")
   if (sub !== "view") {
     const stage = String(pos.shift() ?? "").trim()
     if (!stage) throw new Error(`用法：foreman workflow ${sub} <节点>`)
@@ -477,6 +485,7 @@ async function cmdIssue(pos, flags) {
 // 手动催一轮自动巡检：服务侧按 pickup 配置捞一轮（不影响命令行 run 的锁）。
 async function cmdPickup(pos, flags) {
   const cfg = loadConfig(flags.config)
+  warnDeprecated("pickup")
   const r = await callRaw(resolveTarget(cfg), { id: "cli", cmd: "pickup" }, 900000)
   if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
   return out({ ok: true, ...r })
@@ -605,6 +614,8 @@ function cmdRetry(pos, flags) {
 
 // mail：UI 验收邮件的发/收/判。testers 还是占位符时不发信、也不挡合并（沿用人工验收）。
 async function cmdMail(pos, flags) {
+  const MAIL_SUB = String(pos[0] ?? "").trim()
+  if (["request", "poll", "requests", "approve", "reject"].includes(MAIL_SUB)) warnDeprecated(`mail ${MAIL_SUB}`)
   const cfg = loadConfig(flags.config)
   const sub = pos.shift() || "requests"
   const SUBS = ["request", "poll", "requests", "approve", "reject"]
@@ -619,6 +630,7 @@ async function cmdMail(pos, flags) {
       {
         id: "cli",
         cmd: "mail request",
+        // 废弃告警见 cmdMail 入口
         key,
         url: strFlag(flags.url),
         issueKey: strFlag(flags.issue),
