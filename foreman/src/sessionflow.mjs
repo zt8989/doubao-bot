@@ -689,6 +689,17 @@ export async function openWorkSession(ctx, req = {}) {
 
   // 自动挂 watch：收工即 task.update（含最终回复原文）投给 router（taskOwner 回落 router），不轮询等待。
   // role 记进监听：收工前置校验按它豁免 reviewer（不开 PR）。
+  // 上报口径（2026-12-11 用户令）：结论一律进 Inbox，投给 session open 的发起方；定时轮询兜底。
+  // 发起方身份由 CLI 从自己的 HERDR_PANE_ID 带进 req.notifyTo，这里解析成账本 key；
+  // 解析不到（服务内部调用）就留空回落 router。显式 --notify 永远优先。
+  let notifyTo = String(req.notifyTo ?? "").trim()
+  if (notifyTo) {
+    try {
+      const ledger0 = ctx.session?.ledger ?? ctx.session?.driver?.ledger ?? null
+      const opener = ledger0?.targetForResume?.(notifyTo) ?? null
+      if (opener?.key) notifyTo = String(opener.key)
+    } catch {}
+  }
   const book = new Book(ctx.cfg.stateFile)
   const saved = book.setWatch({
     target: convId,
@@ -696,12 +707,11 @@ export async function openWorkSession(ctx, req = {}) {
     issueKey: issueKey || null,
     repo: issueKey ? issueKey.split("#")[0] : "",
     number: issueKey ? Number(issueKey.split("#")[1]) : null,
-    // --notify：结论回投给指定会话（如 coordinator 自己），不填回落 router（taskOwner 兜底）。
-    notifyTo: String(req.notifyTo ?? "").trim(),
+    notifyTo,
     parent: "",
     role,
   })
   if (ctx.state?.watchers) ctx.state.watchers.set(convId, { ...saved, source: "work" })
-  ctx.log?.(`工作会话已开（${role}）：${name} → ${convId}（已挂 watch，收工结论 → ${req.notifyTo || "router"}）`)
+  ctx.log?.(`工作会话已开（${role}）：${name} → ${convId}（已挂 watch，收工结论 → ${notifyTo || "router"}）`)
   return { ok: true, convId, name, role, promptFile, taskFile: taskFile, repo: repoDir, watch: saved }
 }

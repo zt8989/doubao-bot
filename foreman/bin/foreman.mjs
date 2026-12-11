@@ -841,7 +841,8 @@ async function cmdSession(pos, flags) {
     cwd: strFlag(flags.cwd),
     taskFile: strFlag(flags["task-file"]),
     name: strFlag(flags.name),
-    notifyTo: strFlag(flags.notify),
+    // 上报发起方：显式 --notify 优先；否则从自己的 HERDR_PANE_ID 解析（谁开的会话，结论报给谁）。
+    notifyTo: strFlag(flags.notify) || String(process.env.HERDR_PANE_ID ?? "").trim(),
     cleanEnv: truthy(flags["clean-env"]),
   }, 120000)
   if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)

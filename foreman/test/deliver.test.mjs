@@ -62,7 +62,10 @@ test("readFixedPrompt：配置没给路径就用内置提示词；给了路径�
 
 test("内置主提示词包含两个内部 sub agent 的完整职责与提示词", () => {
   for (const name of ["router", "orchestrator", "dispatch", "merge"]) {
-    const prompt = fs.readFileSync(new URL(`../src/builtin/${name}-prompt.md`, import.meta.url), "utf8")
+    // router 提示词 2026-12-11 起外置（~/.foreman/prompts/），其余 lane 仍内置
+    const prompt = name === "router"
+      ? fs.readFileSync(path.join(os.homedir(), ".foreman", "agents", "router.md"), "utf8")
+      : fs.readFileSync(new URL(`../src/builtin/${name}-prompt.md`, import.meta.url), "utf8")
     assert.match(prompt, /## 职责/, `${name} 缺少职责说明`)
     assert.match(prompt, /## 技能调用时机/, `${name} 缺少技能调用时机`)
     assert.doesNotMatch(prompt, /每\s*\d+\s*分钟|定时任务|定时器|Schedule|cron/i, `${name} 不应描述具体定时任务`)

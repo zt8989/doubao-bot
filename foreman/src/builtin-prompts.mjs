@@ -1,9 +1,7 @@
-// 提示词加载（2026-12-11 口径）：
-// - lane 提示词（orchestrator/dispatch/router/merge）：~/.foreman/prompts/<文件名> 存在则优先（外置），
-//   否则回落 src/builtin/<文件名>。router 已不保留内置——只认 ~/.foreman/prompts/router-prompt.md，
-//   缺失时报错并指向 examples/prompts/router-prompt.md。
-// - 岗位提示词（coder/reviewer/researcher/acceptance 及一切外置岗）**只走外置**：
-//   ~/.foreman/agents/<名称>.md 即岗位，内置不再保留；典型样例见仓库 examples/prompts/agents/。
+// 提示词加载（2026-12-11 口径，统一目录 ~/.foreman/agents/）：
+// - 岗位与 router 提示词**只走外置**：~/.foreman/agents/<名称>.md 即岗位（router 也一样，
+//   读 agents/router.md，内置不再保留）；缺失时报错并指向仓库 examples/prompts/agents/。
+// - lane 提示词（orchestrator/dispatch/merge）仍内置 src/builtin/*.md，可被 ~/.foreman/agents/ 同名外置覆盖。
 // 每次调用都现读文件（进程内无缓存）：改 md 当场生效，服务免重启。
 import fs from "node:fs"
 import os from "node:os"
@@ -19,26 +17,28 @@ const FILES = {
 
 export const BUILTIN_PROMPT_LANES = Object.keys(FILES)
 
-// lane 提示词外置目录：存在同名文件即优先于内置（每次调用现读）。
-export const EXTERNAL_PROMPTS_DIR = path.join(os.homedir(), ".foreman", "prompts")
+// lane 提示词外置目录（与岗位同目录 ~/.foreman/agents/，同名覆盖内置）。
 
 export function builtinPrompt(lane = "dispatch") {
   const normalized = lane === "inspector" ? "router" : lane
   const key = ["orchestrator", "router", "merge"].includes(normalized) ? normalized : "dispatch"
   const name = FILES[key]
-  // 外置优先：~/.foreman/prompts/<同名文件> 存在就用它（router 只认这一份，内置已删除）。
-  const external = path.join(EXTERNAL_PROMPTS_DIR, name)
-  if (fs.existsSync(external)) {
-    const text = fs.readFileSync(external, "utf8")
-    if (!text.trim()) throw new Error(`外置提示词是空文件：${external}`)
+  if (key === "router") {
+    // router 提示词已外置：~/.foreman/agents/router.md（与其它岗位同目录同机制）。
+    const p = path.join(AGENT_PROMPTS_DIR, "router.md")
+    if (!fs.existsSync(p)) {
+      throw new Error(`router 提示词缺失：${p}（内置已不再保留——把仓库 examples/prompts/agents/router.md 复制过去即可）`)
+    }
+    const text = fs.readFileSync(p, "utf8")
+    if (!text.trim()) throw new Error(`router 提示词是空文件：${p}`)
     return text
   }
   const file = new URL(`./builtin/${name}`, import.meta.url)
   let text = ""
   try {
     text = fs.readFileSync(file, "utf8")
-  } catch {
-    throw new Error(`提示词缺失：${name}（内置已不再保留——把仓库 examples/prompts/${name} 复制到 ${external} 即可）`)
+  } catch (e) {
+    throw new Error(`读不到内置提示词 ${name}：${e.message}`)
   }
   if (!text.trim()) throw new Error(`内置提示词是空文件：${name}`)
   return text
