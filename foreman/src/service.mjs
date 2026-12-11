@@ -2969,6 +2969,12 @@ export async function handleRequest(ctx, req) {  const id = req?.id
     return ok({ tasks, open: tasks.filter((t) => t.state === "open").length })
   }
 
+  if (cmd === "task show") {
+    const t = ctx.tasks.get(String(req.name ?? "").trim())
+    if (!t) return fail("task-not-found", `没有这个 task：${req.name}`)
+    return ok({ task: t })
+  }
+
   if (cmd === "task close") {
     const name = String(req.name ?? "").trim()
     const t = ctx.tasks.get(name)
