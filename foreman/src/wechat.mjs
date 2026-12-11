@@ -126,6 +126,13 @@ export class WeChatGateway {
           this.status.loginState = "scanned"
           this.log("微信二维码已扫，等待手机确认…")
         },
+        onExpired: () => {
+          // 二维码过期：SDK 会重新拉码再走 onQrUrl，这里只把状态拨回去等新码。
+          if (this.status.loginState === "need-scan" || this.status.loginState === "scanned") {
+            this.status.loginState = "need-scan"
+            this.log("微信绑定二维码过期，正在刷新新码…")
+          }
+        },
       },
     })
     this.bot = bot
