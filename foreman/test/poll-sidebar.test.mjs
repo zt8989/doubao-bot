@@ -405,23 +405,6 @@ test("Worker queue 失败：事件留在 Inbox，任务不 idle；重试成功�
   }
 })
 
-test("主动回投免重：会话已 task report 的这轮，轮询不再重复投递（2026-12-09 口径）", async () => {
-  const { ctx, dir, inbox } = mkCtx({
-    runningMap: async () => ({ "conv-a": { running: false, title: "w" } }),
-    status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
-  })
-  try {
-    new Book(ctx.cfg.stateFile).markSelfReported("conv-a")
-    const r = await pollOnce(ctx)
-    assert.equal(inbox.list({ status: "pending" }).length, 0, "已主动回投的轮次不入箱")
-    assert.equal(new Book(ctx.cfg.stateFile).notified["conv-a"]?.idle, true, "免重后照常落 idle")
-    assert.match(ctx.state.lastPollResult || "", /检查 1/)
-  } finally {
-    inbox.close?.()
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 // ---- 收工前置校验（工单 #10）：缺 PR 不许静默收工 ----
 
 test("缺 PR 的收工降级为「未完成」投递，附缺失项；送达后同样休眠等续跑", async () => {
@@ -483,25 +466,6 @@ test("结论真值走会话库：finalReply 优先于载体 lastReply；没有�
     assert.equal(pending.length, 1)
     assert.match(pending[0].text, /库里的结论原文。/, "db 读到就用 db 的")
     assert.doesNotMatch(pending[0].text, /做完了，已提交并通过测试。/, "载体 lastReply 陈旧时不采用")
-    await drain()
-    assert.equal(new Book(ctx.cfg.stateFile).notified["conv-a"]?.idle, true)
-  } finally {
-    inbox.close?.()
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test("新一轮开始（wokeAt 晚于自报）：旧主动回投标记不再拦新结论", async () => {
-  const { ctx, dir, drain, inbox } = mkCtx({
-    runningMap: async () => ({ "conv-a": { running: false, title: "w" } }),
-    status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
-  })
-  try {
-    // 上一轮自报后 steer 唤起新一轮（wokeAt 更新），旧标记不拦这一轮的收工投递
-    new Book(ctx.cfg.stateFile).markSelfReported("conv-a", { wokeAt: new Date(Date.now() + 5000).toISOString() })
-    await pollOnce(ctx)
-    const pending = inbox.list({ status: "pending" })
-    assert.equal(pending.length, 1, "新一轮结论照常入箱")
     await drain()
     assert.equal(new Book(ctx.cfg.stateFile).notified["conv-a"]?.idle, true)
   } finally {

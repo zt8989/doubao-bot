@@ -206,49 +206,6 @@ test("session steer：显式续说清掉上一轮 idle，续说轮的收工才�
   assert.equal(after.gone, undefined, "未落 gone 时不该凭空造出 gone")
 })
 
-test("task report：工作会话主动回投入箱投 router 并记 selfReported（2026-12-09 口径）", async () => {
-  const { ctx } = fixture()
-  const stateFile = ctx.cfg.stateFile
-  // 预置 router 归属 + 伪 zcode 账本
-  const rb = new Book(stateFile)
-  rb.data.router = { convId: "router-x", name: "foreman-router-x", createdAt: new Date().toISOString(), lastSentAt: new Date().toISOString() }
-  rb.save()
-  ctx.session = {
-    ledger: { targetForResume: (t) => ({ key: "zcode-acc-1", name: "foreman-验收-x", convId: "w1:p1" }) },
-  }
-  const enqueued = []
-  ctx.inbox = { enqueue: (ev) => { enqueued.push(ev); return { id: 42, status: "pending" } } }
-
-  const r = await handleRequest(ctx, { id: "cli", cmd: "task report", text: "全绿：321 个用例", session: "w1:p1" })
-  assert.equal(r.ok, true)
-  assert.equal(r.owner, "router-x")
-  assert.equal(r.target, "zcode-acc-1")
-  assert.equal(enqueued.length, 1)
-  assert.equal(enqueued[0].kind, "task.update")
-  assert.equal(enqueued[0].payload.taskId, "zcode-acc-1")
-  assert.equal(enqueued[0].payload.phase, "finished")
-  assert.match(enqueued[0].text, /全绿：321 个用例/)
-  assert.ok(new Book(stateFile).notified["zcode-acc-1"]?.selfReportedAt, "selfReported 已记账（轮询免重依据）")
-
-  // 缺会话身份直接拒绝
-  const bad = await handleRequest(ctx, { id: "cli", cmd: "task report", text: "x" })
-  assert.equal(bad.ok, false)
-  assert.equal(new Book(stateFile).notified["zcode-acc-1"].selfReportedAt, new Book(stateFile).notified["zcode-acc-1"].selfReportedAt, "拒绝路径不多记账")
-})
-
-test("markSelfReported/clearIdle：续说唤起新一轮时主动回投标记作废", async () => {
-  const { ctx } = fixture()
-  const stateFile = ctx.cfg.stateFile
-  const book = new Book(stateFile)
-  book.markIdle("t1")
-  book.markSelfReported("t1")
-  assert.ok(new Book(stateFile).notified["t1"]?.selfReportedAt, "自报已记账")
-  book.clearIdle("t1")
-  const after = new Book(stateFile).notified["t1"]
-  assert.equal(after.idle, false)
-  assert.equal(after.selfReportedAt, "", "新一轮开始，上一轮自报标记作废")
-})
-
 // ---- 工作区校验（工单 #11）：目录须为存在的 git worktree，带 --issue 时分支须与工单对应 ----
 
 test("openWorkSession：普通非仓库目录拒开，报错含 ws add 指引", async () => {

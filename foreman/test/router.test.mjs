@@ -90,7 +90,7 @@ test("router agent首轮新建，后续巡检复用同一条会话", async () =>
     assert.match(f.opened[0].prompt, /foreman session open --role coder.*agents[/\\]coder\.md/)
     assert.match(f.opened[0].prompt, /--role 换成 reviewer.*agents[/\\]reviewer\.md/)
     assert.match(f.opened[0].prompt, /foreman steer/)
-    assert.match(f.opened[0].prompt, /工作会话先主动 task report（首选通道），foreman 定时轮询兜底/)
+    assert.match(f.opened[0].prompt, /结论由 foreman 定时轮询统一读取最后一轮并经 Inbox 投递/)
     assert.match(f.opened[0].prompt, /待命等待任务消息/, "初始化=确认后待命，由任务消息驱动")
     assert.match(f.opened[0].prompt, /修正本地账本/)
     assert.match(f.opened[0].prompt, /foreman tasks --json/)

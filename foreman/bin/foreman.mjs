@@ -78,8 +78,6 @@ const HELP = `foreman — 接单编排 + 常驻服务
                     # --cwd 给非 worktree 岗位用：直接指现成目录，不必建 worktree
   foreman steer <会话名|convId> --text <续说内容>
                     # 把审查意见等续说给既有工作会话（修复循环用），输入排队立即返回
-  foreman task report --text <结论> [--file <结论文档>] [--session <会话名|convId>]
-                    # 工作会话主动回投结论给路由智能体；report 是它的别名
   foreman orch show                    看每条编排会话绑了哪些工作会话、最近 steer 了什么
   foreman hand <owner/name>#<单号>           把工单投给 router agent（唯一编排者，接单入口）
   foreman clean <owner/name>#<单号>     合并关单后清 worktree、本地分支、工作会话与这张单的编排会话（幂等）
@@ -853,23 +851,6 @@ function callerOrchestrator(flags = {}) {
 }
 
 
-// foreman task report：工作会话主动回投结论给路由（2026-12-09 口径：主动发送优先，
-// 定时轮询兜底异常中断）。会话身份自动识别：TUI 启动命令带 HERDR_PANE_ID（cleanEnv 也保留），
-// 落不到再用 ZCODE_SESSION_ID；都可以 --session 显式覆盖。
-async function cmdTaskReport(pos, flags) {
-  const cfg = loadConfig(flags.config)
-  const fileFlag = strFlag(flags.file)
-  const text = strFlag(flags.text) || (fileFlag ? fs.readFileSync(fileFlag, "utf8") : "")
-  if (!text.trim()) throw new Error("用法：foreman task report --text <结论> [--file <结论文档>] [--session <会话名|convId>]")
-  const session = strFlag(flags.session)
-    || String(process.env.HERDR_PANE_ID ?? "").trim()
-    || String(process.env.ZCODE_SESSION_ID ?? "").trim()
-  if (!session) throw new Error("认不出会话身份（环境里没有 HERDR_PANE_ID）：请显式 --session <会话名|convId>")
-  const r = await callRaw(await resolvePort(cfg), { id: "cli", cmd: "task report", text, session }, 60000)
-  if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
-  return out({ ok: true, ...r })
-}
-
 // foreman build run：目录级构建互斥（2026-12-09 清单 #11）——同一 checkout 里多会话并发
 // 构建/全量会互踩（mvn 清 target/classes，跑了一半的全量作废）。长构建/测试用本命令包壳：
 // 拿到目录锁才开跑，退出（含 Ctrl-C/失败）自动释放；持锁者死掉由等锁者自动接管。
@@ -1080,9 +1061,6 @@ async function main() {
       return cmdHand(pos, flags)
     case "build":
       return cmdBuild(pos, flags)
-    case "task":
-    case "report": // 别名：智能体常把 task report 写成 report（2026-12-10 实错），都收
-      return cmdTaskReport(pos, flags)
     case "route":
     case "router":
     case "inspect":
