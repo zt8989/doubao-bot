@@ -62,6 +62,9 @@ export function classifyInboundWeChat(cfg, msg = {}) {
 
 export class WeChatGateway {
   #starting = null // bot.run()（login+start）的后台句柄：首次绑定停在等扫码也不挡调用方
+  #ac = null // 本实例的取消信号：gateway 热重启时 abort 旧 bot 的长轮询/登录链
+  #lastExpiredLogAt = 0 // -14 日志限流
+  #asciiQrLogged = false // 同一次绑定流程只在首张码打终端字符画（刷新码只记 URL）
 
   constructor({ cfg, ctx, log = () => {} } = {}) {
     this.cfg = cfg
@@ -106,21 +109,32 @@ export class WeChatGateway {
 
   async start() {
     // 首次绑定要人扫码：SDK 不代渲染，这里把二维码 URL 存进 status（/api/wechat/qr.svg
-    // 出 SVG 给控制台）并往 service.log 打一份终端可扫的 ASCII 码。
+    // 出 SVG 给控制台）并往 service.log 打一份终端可扫的 ASCII 码（仅首张，刷新码只记 URL）。
     const { WeChatBot } = await import("@wechatbot/wechatbot")
     fs.mkdirSync(this.dataDir, { recursive: true })
+    // abort signal 是单实例生命周期的硬保证：gateway 热重启时 abort 旧 bot 的长轮询与登录链。
+    // 没有它，旧实例和新实例会并行轮询同一账号，iLink 服务端会踢会话（-14 循环的根源）。
+    this.#ac = new AbortController()
     const bot = new WeChatBot({
       storage: "file",
       storageDir: this.dataDir,
       logLevel: "silent",
       botAgent: "foreman-wechat/1.0",
       autoRelogin: true,
+      signal: this.#ac.signal,
       loginCallbacks: {
         onQrUrl: (url) => {
-          this.status.qrUrl = String(url ?? "")
+          url = String(url ?? "")
+          const firstOfBind = this.status.loginState !== "need-scan" && this.status.loginState !== "scanned"
+          this.status.qrUrl = url
           this.status.loginState = "need-scan"
-          this.log(`微信待扫码绑定：二维码已写入 /api/wechat/qr.svg（URL：${this.status.qrUrl}）`)
-          this.#logAsciiQr(this.status.qrUrl)
+          if (firstOfBind || !this.#asciiQrLogged) {
+            this.#asciiQrLogged = true
+            this.log(`微信待扫码绑定：二维码已写入 /api/wechat/qr.svg（URL：${url}）`)
+            this.#logAsciiQr(url)
+          } else {
+            this.log(`微信二维码已刷新（旧码过期），仍写 /api/wechat/qr.svg`)
+          }
         },
         onScanned: () => {
           this.status.loginState = "scanned"
@@ -149,7 +163,12 @@ export class WeChatGateway {
     })
     bot.on("session:expired", () => {
       this.status.loginState = "expired"
-      this.log("微信会话过期（iLink -14），SDK 自动重登中…")
+      // -14 在绑定前/被踢后会高频出现（SDK 自动重登循环），日志按 60s 限流，别刷屏。
+      const now = Date.now()
+      if (now - this.#lastExpiredLogAt > 60_000) {
+        this.#lastExpiredLogAt = now
+        this.log("微信会话过期（iLink -14），SDK 自动重登中…（若长期未恢复请在控制台重新扫码绑定）")
+      }
     })
     bot.on("session:restored", () => {
       this.status.loginState = "ok"
@@ -185,6 +204,10 @@ export class WeChatGateway {
   }
 
   stop() {
+    // abort 本实例的登录/轮询链（单实例硬保证），再走 SDK 优雅停机。
+    try {
+      this.#ac?.abort()
+    } catch {}
     try {
       this.bot?.stop?.()
     } catch {}
