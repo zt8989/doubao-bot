@@ -237,6 +237,14 @@ export const DEFAULTS = {
     replyPollSeconds: 5,
     workingEmoji: "OnIt",
   },
+  // 微信通道（个人微信 · ClawBot 官方协议）：@wechatbot/wechatbot SDK 直连 iLink 长轮询，
+  // 绑定=官方插件同款扫码（首次要人扫，凭据落 dataDir 后重启免扫码）。无凭据可配——
+  // enabled 开了就启动，没绑定时停在待扫码状态。私聊 allowUsers 留空 = 放行所有私聊。
+  wechat: {
+    enabled: false,
+    allowUsers: [],
+    dataDir: "", // 空 = 默认 <stateFile 同目录>/wechat（SDK 凭据/游标/上下文令牌落这里）
+  },
   // 定时检查的工作时间窗：只在工作日 8:30–18:30 跑轮询（enabled:false 或整段省略 = 全天跑）。
   // offUntil 是临时闭嘴时间点，到点自动恢复。
   workHours: { enabled: false, days: [1, 2, 3, 4, 5], start: "08:30", end: "18:30", offUntil: "" },
@@ -363,6 +371,18 @@ export function normalizeFeishuSection(raw = {}) {
   return out
 }
 
+// 微信通道归一：enabled 不要求任何凭据（绑定靠扫码，凭据由 SDK 自己落 dataDir）；
+// 名单一律字符串数组去空。loadConfig 与控制台的 applyWeChat（配置界面保存）共用这份口径。
+export function normalizeWeChatSection(raw = {}) {
+  const wechat = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}
+  const list = (v) => (Array.isArray(v) ? v : []).map((x) => String(x ?? "").trim()).filter(Boolean)
+  return {
+    enabled: wechat.enabled === true,
+    allowUsers: list(wechat.allowUsers),
+    dataDir: String(wechat.dataDir ?? "").trim(),
+  }
+}
+
 export function loadConfig(explicit, env = process.env) {
   const configDir = configDirFromEnv(explicit, env)
   const file = resolveConfigPath(explicit, env)
@@ -413,6 +433,7 @@ export function loadConfig(explicit, env = process.env) {
   cfg.lark.as = String(cfg.lark.as || "user").trim()
   if (!["user", "bot"].includes(cfg.lark.as)) throw new Error(`配置项 lark.as 只支持 user|bot，现在是：${cfg.lark.as}`)
   cfg.feishu = normalizeFeishuSection(cfg.feishu)
+  cfg.wechat = normalizeWeChatSection(cfg.wechat)
   // 身份（自己的 Gitea 账号）与基线都从配置来：me 与 ignoreAuthors 互相补齐，缺了就留空。
   const me = String(cfg.pickup?.me ?? "").trim() || String((cfg.prWatch?.ignoreAuthors ?? []).map(String).find((x) => x.trim()) ?? "").trim()
   if (me) {

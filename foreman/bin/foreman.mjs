@@ -46,6 +46,7 @@ const HELP = `foreman — 接单编排 + 常驻服务
   foreman send --type mail --to <邮箱>[,...] --subject <主题> [--body <正文>] [--session-id <会话ID>]
   foreman send --type lark (--chat-id <oc_...>|--user-id <ou_...>) (--text <正文>|--markdown <正文>)
   foreman send --type feishu --chat-id <oc_...> (--text <正文>|--markdown <正文>) [--dedupe-key <键>]
+  foreman send --type wechat --chat-id <微信发送者id> (--text <正文>|--markdown <正文>) [--dedupe-key <键>]
   foreman outbox list [--limit <N>] [--status <状态>] [--channel mail|lark]
   foreman outbox run                       手动让 Dispatcher 消费一轮（排障用）
   foreman mail request <owner/repo>#<N> [--url <PR链接>] [--issue <owner/repo>#<N> --title <标题>]
@@ -938,7 +939,7 @@ async function cmdInbox(pos, flags) {
 async function cmdSend(pos, flags) {
   const cfg = loadConfig(flags.config)
   const type = strFlag(flags.type).toLowerCase()
-  if (!["mail", "lark", "feishu"].includes(type)) throw new Error("用法：foreman send --type mail|lark|feishu …")
+  if (!["mail", "lark", "feishu", "wechat"].includes(type)) throw new Error("用法：foreman send --type mail|lark|feishu|wechat …")
   const rpc = async () => callRaw(await resolvePort(cfg), {
     id: "cli", cmd: "send", type,
     to: strFlag(flags.to), subject: strFlag(flags.subject), body: strFlag(flags.body),

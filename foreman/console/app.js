@@ -1344,7 +1344,7 @@ class FmSessionMenu extends LitElement {
 const IM_CHANNELS = [
   { id: "feishu", name: "飞书", tag: "中国", glyph: "飞", bg: "linear-gradient(135deg, #00d6b9, #3370ff)", sub: "App ID + Secret 接入，保存即生效。", on: true },
   { id: "lark", name: "Lark", tag: "全球", glyph: "L", bg: "linear-gradient(135deg, #00d6b9, #3370ff)", sub: "同飞书，domain 配 lark。", on: true },
-  { id: "wechat", name: "微信", glyph: "微", bg: "#07c160", sub: "即将支持", on: false },
+  { id: "wechat", name: "微信", glyph: "微", bg: "#07c160", sub: "ClawBot 官方协议，扫码绑定即生效。", on: true },
   { id: "telegram", name: "Telegram", glyph: "T", bg: "#229ed9", sub: "即将支持", on: false },
   { id: "dingtalk", name: "钉钉", glyph: "钉", bg: "#0089ff", sub: "即将支持", on: false },
   { id: "discord", name: "Discord", glyph: "D", bg: "#5865f2", sub: "即将支持", on: false },
@@ -1354,19 +1354,23 @@ const IM_CHANNELS = [
 class FmIm extends LitElement {
   static properties = {
     feishu: { attribute: false },
+    wechat: { attribute: false },
     busy: { type: String },
     error: { type: String },
     note: { type: String },
     screen: { type: String },
+    channel: { type: String },
   }
   constructor() {
     super()
     this.screen = "" // 空 = 未手动选过，按「有没有已配置的通道」决定落在详情还是新建宫格
+    this.channel = "" // 详情屏当前通道：feishu | wechat
   }
   createRenderRoot() {
     return this
   }
-  openChannel() {
+  openChannel(id) {
+    this.channel = id
     this.screen = "detail"
   }
   render() {
@@ -1374,34 +1378,46 @@ class FmIm extends LitElement {
     const gw = this.feishu?.gateway
     const on = cfg.enabled === true
     const running = gw?.running === true
+    const wCfg = this.wechat?.config || {}
+    const wGw = this.wechat?.gateway
+    const wOn = wCfg.enabled === true
+    const wRunning = wGw?.running === true
     // IM 默认为空：还没配过凭据也没启用时，左侧列表不显示条目，直接落在新建宫格。
-    const hasEntry = Boolean(cfg.appId) || on
+    const hasFeishu = Boolean(cfg.appId) || on
+    const hasWechat = wOn || Boolean(wGw)
+    const hasEntry = hasFeishu || hasWechat
+    // 没手动选过通道时落在一个已配置的通道上（飞书优先）
+    const channel = this.channel || (hasFeishu ? "feishu" : hasWechat ? "wechat" : "feishu")
     const screen = this.screen || (hasEntry ? "detail" : "create")
     const detailActive = screen === "detail"
+    const railItem = (id, name, tag, bg, glyph, itemRunning, itemOn) => html`
+      <button
+        type="button"
+        class=${"im-item" + (detailActive && channel === id ? " is-active" : "")}
+        title="${name}通道详情"
+        @click=${() => this.openChannel(id)}
+      >
+        <span class="im-brand" style=${`background:${bg}`}>${glyph}</span>
+        <span class="im-item-main">
+          <span class="im-item-name">${name} <span class="im-tag">${tag}</span></span>
+          <span class="im-item-sub">${itemRunning ? "运行中" : itemOn ? "已启用 · 未运行" : "未启用"}</span>
+        </span>
+        <span class=${"im-dot" + (itemRunning ? " on" : "")}></span>
+      </button>`
     return html`
       <div class="im-layout">
         <aside class="im-rail">
           <button type="button" class="im-new" @click=${() => (this.screen = "create")}>
             <span class="im-new-plus">＋</span> 新建通道
           </button>
-          ${hasEntry ? html`
-          <button
-            type="button"
-            class=${"im-item" + (detailActive ? " is-active" : "")}
-            title="飞书通道详情"
-            @click=${() => (this.screen = "detail")}
-          >
-            <span class="im-brand" style=${`background:${IM_CHANNELS[0].bg}`}>飞</span>
-            <span class="im-item-main">
-              <span class="im-item-name">飞书 <span class="im-tag">中国</span></span>
-              <span class="im-item-sub">${running ? "运行中" : on ? "已启用 · 未运行" : "未启用"}</span>
-            </span>
-            <span class=${"im-dot" + (running ? " on" : "")}></span>
-          </button>` : ""}
+          ${hasFeishu ? railItem("feishu", "飞书", "中国", IM_CHANNELS[0].bg, "飞", running, on) : ""}
+          ${hasWechat ? railItem("wechat", "微信", "ClawBot", IM_CHANNELS.find((c) => c.id === "wechat")?.bg ?? "#07c160", "微", wRunning, wOn) : ""}
         </aside>
         <div class="im-pane">
           ${detailActive
-            ? html`<fm-feishu .feishu=${this.feishu} .busy=${this.busy} .error=${this.error} .note=${this.note}></fm-feishu>`
+            ? channel === "wechat"
+              ? html`<fm-wechat .wechat=${this.wechat} .busy=${this.busy} .error=${this.error} .note=${this.note}></fm-wechat>`
+              : html`<fm-feishu .feishu=${this.feishu} .busy=${this.busy} .error=${this.error} .note=${this.note}></fm-feishu>`
             : this.renderCreate()}
         </div>
       </div>`
@@ -1411,7 +1427,7 @@ class FmIm extends LitElement {
       <section class="panel">
         <div class="panel-head">
           <h2>新建通道</h2>
-          <div class="panel-side"><span class="hint">选一个接收消息的渠道；飞书扫码授权后立即生效</span></div>
+          <div class="panel-side"><span class="hint">选一个接收消息的渠道；飞书扫码授权、微信 ClawBot 扫码绑定后立即生效</span></div>
         </div>
         <div class="im-grid">
           ${IM_CHANNELS.map(
@@ -1419,7 +1435,7 @@ class FmIm extends LitElement {
               <button
                 type="button"
                 class=${"im-card" + (c.on ? "" : " is-off")}
-                @click=${c.on ? () => this.openChannel() : () => {}}
+                @click=${c.on ? () => this.openChannel(c.id) : () => {}}
               >
                 <span class="im-brand" style=${`background:${c.bg}`}>${c.glyph}</span>
                 <span class="im-card-main">
@@ -1533,6 +1549,106 @@ class FmFeishu extends LitElement {
             <label>
               全收群 groups.high（每行一个 chat_id；不配则所有群都是 @ 响应）
               <textarea data-feishu-field="high" rows="3" spellcheck="false" .value=${high} placeholder="oc_xxxxxxxx"></textarea>
+            </label>
+            <div class="schedule-form-actions">
+              <button type="button" class="ghost" ?disabled=${this.busy !== ""} @click=${() => this.save()}>${this.busy === "save" ? "保存中…" : "保存并当场生效"}</button>
+            </div>
+          </form>
+        </div>
+        ${gw?.enabled ? html`<div class="im-section im-stats">收 ${gw.accepted ?? 0} · 拒 ${gw.rejected ?? 0} · 重 ${gw.duplicates ?? 0}${gw.lastInboundAt ? ` · 最近消息 ${gw.lastInboundAt.replace("T", " ").slice(5, 16)}` : ""}</div>` : ""}
+      </section>`
+  }
+}
+
+/* ---------------- 微信详情：头部开关 + 扫码绑定 + 收发配置（ClawBot 官方协议） ---------------- */
+class FmWechat extends LitElement {
+  static properties = {
+    wechat: { attribute: false },
+    busy: { type: String },
+    error: { type: String },
+    note: { type: String },
+  }
+  createRenderRoot() {
+    return this
+  }
+  val(name) {
+    return this.querySelector(`[data-wechat-field="${name}"]`)
+  }
+  // 保存私聊白名单；启用开关在头部单独保存（toggleEnabled）。
+  save() {
+    if (this.busy) return
+    const allowUsers = (this.val("allowUsers")?.value || "").split(/[\n,，;；]+/).map((s) => s.trim()).filter(Boolean)
+    emit(this, "wechat-save", { patch: { allowUsers } })
+  }
+  toggleEnabled(e) {
+    emit(this, "wechat-save", { patch: { enabled: Boolean(e.target.checked) } })
+  }
+  loginSub(gw) {
+    if (!gw) return ""
+    if (gw.loginState === "need-scan") return "等待扫码绑定"
+    if (gw.loginState === "scanned") return "已扫码 · 等手机确认"
+    if (gw.loginState === "expired") return "会话过期 · 自动重登中"
+    return ""
+  }
+  headSub(cfg, gw) {
+    const bits = []
+    if (gw?.running && gw?.loginState === "ok") bits.push("运行中 · 长轮询已连上")
+    else {
+      bits.push(cfg.enabled ? "已启用 · 未运行" : "未启用")
+      const login = this.loginSub(gw)
+      if (login) bits.push(login)
+    }
+    bits.push((cfg.allowUsers || []).length ? `私聊白名单 ${cfg.allowUsers.length} 人` : "私聊放行")
+    if (gw?.processing?.text) bits.push(`处理中：${gw.processing.text}`)
+    return bits.join(" · ")
+  }
+  render() {
+    const cfg = this.wechat?.config || {}
+    const gw = this.wechat?.gateway
+    const allowUsers = (cfg.allowUsers || []).join("\n")
+    const needScan = gw && (gw.loginState === "need-scan" || gw.loginState === "scanned")
+    return html`
+      <section class="panel">
+        <div class="panel-head im-detail-head">
+          <div class="im-detail-title">
+            <span class="im-brand" style="background:#07c160">微</span>
+            <div>
+              <h2>微信 <span class="im-tag">ClawBot</span></h2>
+              <div class="im-detail-sub">${this.headSub(cfg, gw)}</div>
+            </div>
+          </div>
+          <label class="im-switch" title="启用/停用微信通道">
+            <input type="checkbox" .checked=${cfg.enabled === true} @change=${this.toggleEnabled} />
+            <span></span>
+          </label>
+        </div>
+        ${this.error ? html`<div class="sched-error">${this.error}</div>` : ""}
+        ${this.note ? html`<div class="sched-note schedule-message">${this.note}</div>` : ""}
+        ${this.wechat?.error && !gw?.running && cfg.enabled ? html`<div class="sched-error">通道启动失败：${this.wechat.error}</div>` : ""}
+        ${needScan ? html`
+        <div class="im-section">
+          <div class="im-section-head">
+            <div>
+              <h3>扫码绑定</h3>
+              <p class="hint">用手机微信（我 → 设置 → 插件 → ClawBot 同款协议）扫下面的二维码完成绑定；绑定一次后凭据落盘，重启免扫码。二维码失效会自动刷新。</p>
+            </div>
+          </div>
+          <div class="wechat-qr-box">
+            <img src="/api/wechat/qr.svg?v=${Date.now()}" alt="微信绑定二维码" width="180" height="180" />
+            <span class="hint">${gw.loginState === "scanned" ? "已扫码，请在手机上确认…" : "请用手机微信扫码"}</span>
+          </div>
+        </div>` : ""}
+        <div class="im-section">
+          <div class="im-section-head">
+            <div>
+              <h3>收发配置</h3>
+              <p class="hint">微信通道只有私聊（iLink 协议不支持群）。默认放行所有私聊；想收紧：把发送者 id 填进白名单（拒收日志里有）。凭据与游标自动落盘，无需填写任何密钥。</p>
+            </div>
+          </div>
+          <form class="feishu-form" @submit=${(e) => e.preventDefault()}>
+            <label>
+              私聊白名单 allowUsers（每行一个发送者 id；留空=全放行）
+              <textarea data-wechat-field="allowUsers" rows="3" spellcheck="false" .value=${allowUsers} placeholder="wxid_xxxxxxxx"></textarea>
             </label>
             <div class="schedule-form-actions">
               <button type="button" class="ghost" ?disabled=${this.busy !== ""} @click=${() => this.save()}>${this.busy === "save" ? "保存中…" : "保存并当场生效"}</button>
@@ -1716,6 +1832,10 @@ class FmConsole extends LitElement {
     schedNote: { type: String },
     feishu: { attribute: false },
     feishuBusy: { type: String },
+    wechat: { attribute: false },
+    wechatBusy: { type: String },
+    wechatError: { type: String },
+    wechatNote: { type: String },
     feishuError: { type: String },
     feishuNote: { type: String },
     projects: { attribute: false },
@@ -1734,6 +1854,10 @@ class FmConsole extends LitElement {
     this.chatState = {}
     this.feishu = null
     this.feishuBusy = ""
+    this.wechat = null
+    this.wechatBusy = ""
+    this.wechatError = ""
+    this.wechatNote = ""
     this.feishuError = ""
     this.feishuNote = ""
     this.projects = null
@@ -1855,6 +1979,8 @@ class FmConsole extends LitElement {
     this._onScheduleRun = (e) => this.runScheduleNow(e.detail.id)
     this._onFeishuSave = (e) => this.saveFeishu(e.detail?.patch)
     this.addEventListener("feishu-save", this._onFeishuSave)
+    this._onWeChatSave = (e) => this.saveWeChat(e.detail?.patch)
+    this.addEventListener("wechat-save", this._onWeChatSave)
     this._onProjectsSave = (e) => this.saveProjects(e.detail?.products, { force: e.detail?.force === true })
     this.addEventListener("projects-save", this._onProjectsSave)
     this._onOpFilter = (e) => {
@@ -1928,7 +2054,7 @@ class FmConsole extends LitElement {
       if (this.view === "schedules") this.loadSchedules()
       if (this.view === "operations") this.loadOperations()
       if (this.view === "sessions") this.loadAgentSessions()
-      if (this.view === "im") this.loadFeishu()
+      if (this.view === "im") { this.loadFeishu(); this.loadWeChat() }
     }
     window.addEventListener("focus", this._onFocus)
 
@@ -1947,7 +2073,7 @@ class FmConsole extends LitElement {
       if (this.view === "schedules") this.loadSchedules()
       if (this.view === "operations") this.loadOperations()
       if (this.view === "sessions" || this.view === "chat") this.loadAgentSessions()
-      if (this.view === "im") this.loadFeishu()
+      if (this.view === "im") { this.loadFeishu(); this.loadWeChat() }
     }, 15000)
   }
 
@@ -1963,6 +2089,7 @@ class FmConsole extends LitElement {
     this.removeEventListener("schedule-save", this._onSchedSave)
     this.removeEventListener("schedule-run", this._onScheduleRun)
     this.removeEventListener("feishu-save", this._onFeishuSave)
+    this.removeEventListener("wechat-save", this._onWeChatSave)
     this.removeEventListener("projects-save", this._onProjectsSave)
     this.removeEventListener("agent-set", this._onAgentSet)
     this.removeEventListener("node-toggle", this._onNodeToggle)
@@ -1992,7 +2119,7 @@ class FmConsole extends LitElement {
     if (view === "operations") this.loadOperations()
     if (view === "sessions") this.loadAgentSessions()
     // IM 面板：进视图拉一次各通道配置与状态（飞书是当前唯一已接入的通道）。
-    if (view === "im") this.loadFeishu()
+    if (view === "im") { this.loadFeishu(); this.loadWeChat() }
     // 项目面板：进视图拉一次当前产品/工程。
     if (view === "projects") this.loadProjects()
     // Chat 视图侧边栏的会话列表也用同一份账本数据。
@@ -2316,6 +2443,41 @@ class FmConsole extends LitElement {
     }
   }
 
+  // ---- 微信通道面板 ----
+  async loadWeChat() {
+    try {
+      const res = await fetch("/api/wechat", { cache: "no-store" })
+      const body = await res.json()
+      if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`)
+      this.wechat = body
+      this.wechatError = ""
+    } catch (e) {
+      this.wechatError = `拿不到微信通道状态：${e.message}`
+    }
+  }
+
+  async saveWeChat(patch) {
+    if (this.wechatBusy || !patch) return
+    this.wechatBusy = "save"
+    this.wechatError = ""
+    this.wechatNote = ""
+    try {
+      const res = await fetch("/api/wechat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ patch }),
+      })
+      const body = await res.json()
+      if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`)
+      this.wechat = body
+      this.wechatNote = "已保存并当场生效"
+    } catch (e) {
+      this.wechatError = `保存失败：${e.message}`
+    } finally {
+      this.wechatBusy = ""
+    }
+  }
+
   // ---- 项目面板 ----
   async loadProjects() {
     try {
@@ -2460,7 +2622,7 @@ class FmConsole extends LitElement {
           : this.view === "schedules"
           ? html`<fm-schedules .schedules=${this.schedules} .workHours=${this.workHours} .busy=${this.schedBusy} .error=${this.schedError} .note=${this.schedNote}></fm-schedules>`
           : this.view === "im"
-          ? html`<fm-im .feishu=${this.feishu} .busy=${this.feishuBusy} .error=${this.feishuError} .note=${this.feishuNote}></fm-im>`
+          ? html`<fm-im .feishu=${this.feishu} .wechat=${this.wechat} .busy=${this.wechatBusy || this.feishuBusy} .error=${this.wechatError || this.feishuError} .note=${this.wechatNote || this.feishuNote}></fm-im>`
           : this.view === "projects"
           ? html`<fm-projects .projects=${this.projects} .busy=${this.projectsBusy} .error=${this.projectsError} .note=${this.projectsNote} .warnings=${this.projectsWarnings}></fm-projects>`
           : this.view === "operations"
@@ -2537,6 +2699,7 @@ customElements.define("fm-queue", FmQueue)
 customElements.define("fm-schedules", FmSchedules)
 customElements.define("fm-im", FmIm)
 customElements.define("fm-feishu", FmFeishu)
+customElements.define("fm-wechat", FmWechat)
 customElements.define("fm-projects", FmProjects)
 customElements.define("fm-operations", FmOperations)
 customElements.define("fm-agent-sessions", FmAgentSessions)

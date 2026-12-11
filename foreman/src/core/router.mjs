@@ -67,11 +67,15 @@ async function deliver(ctx, rec, text, { now, action, reason = "", scheduled = f
   if (action === "created") {
     name = `foreman-router-${stamp(now)}`
     const projectDir = String(routerConfig(cfg).projectDir ?? cfg.deliver?.projectDir ?? "").trim()
-    // 运行环境现采现注：飞书通道状态与回投目标随配置即时生效，服务免重启。
+    // 运行环境现采现注：飞书/微信通道状态与回投目标随配置即时生效，服务免重启。
     const f = cfg?.feishu ?? {}
+    const w = cfg?.wechat ?? {}
     const env = runtimeEnvSection({
       feishu: f?.enabled
         ? { enabled: true, appId: f.appId, groups: f.groups, botOpenId: ctx.feishu?.botOpenId ?? f.botOpenId ?? "", running: ctx.feishu?.view?.()?.running }
+        : { enabled: false },
+      wechat: w?.enabled
+        ? { enabled: true, running: ctx.wechat?.view?.()?.running, loggedIn: ctx.wechat?.view?.()?.loginState === "ok" }
         : { enabled: false },
     })
     const first = [

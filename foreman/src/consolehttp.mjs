@@ -474,6 +474,40 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
         }
       }
 
+      if (pathname === "/api/wechat/qr.svg") {
+        // 微信绑定二维码：把网关当前 qrUrl 渲染成 SVG 给控制台直接 <img>；没有待扫的码就 404。
+        const url = String(ctx.wechat?.view?.()?.qrUrl ?? "").trim()
+        if (!url) return sendJson(res, 404, { ok: false, error: "no_qr", message: "当前没有待扫码的绑定二维码" })
+        try {
+          const { default: QRCode } = await import("qrcode")
+          const svg = await QRCode.toString(url, { type: "svg", margin: 1 })
+          res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "no-store" })
+          return res.end(svg)
+        } catch (e) {
+          return sendJson(res, 500, { ok: false, error: "qr_render_failed", message: e.message })
+        }
+      }
+
+      if (pathname === "/api/wechat") {
+        // 微信通道面板：GET 读配置+绑定/轮询状态；POST 保存 = 归一写回 config.json + 通道热重启。
+        if (req.method === "GET") {
+          return sendJson(res, 200, typeof ctx.weChatView === "function" ? ctx.weChatView() : { ok: true, config: ctx.cfg?.wechat ?? {}, gateway: null })
+        }
+        if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" })
+        if (typeof ctx.applyWeChat !== "function") return sendJson(res, 501, { ok: false, error: "wechat_not_supported" })
+        let body
+        try {
+          body = await readBody(req)
+        } catch (e) {
+          return sendJson(res, 400, { ok: false, error: e.code || "bad_request", message: e.message })
+        }
+        try {
+          return sendJson(res, 200, await ctx.applyWeChat(body?.patch ?? {}))
+        } catch (e) {
+          return sendJson(res, 400, { ok: false, error: "wechat_config_invalid", message: e.message })
+        }
+      }
+
       if (pathname === "/api/products") {
         // 项目面板：GET 读当前产品/工程；POST 保存 = 校验 → 原子写回 config.json → 热替换内存 cfg（实时生效）。
         if (req.method === "GET") {

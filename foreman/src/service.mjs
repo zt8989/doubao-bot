@@ -42,7 +42,7 @@ import { OutboxStore, OutboxDispatcher } from "./core/outbox.mjs"
 import { enqueueOutbound } from "./outbound.mjs"
 import { LarkDriver } from "./lark.mjs"
 import { listSchedules, applySchedules, createAgentSchedule, firstRunAt, customAgentSchedules, hydrateSchedules, scheduleDefinitions, saveScheduleSettings, ensureScheduleFiles, applyScheduleFileOverrides } from "./core/schedules.mjs"
-import { DEFAULTS, agentScheduleCwd, normalizeFeishuSection, normalizeProducts, persistAgent, repoWorkDir } from "./config.mjs"
+import { DEFAULTS, agentScheduleCwd, normalizeFeishuSection, normalizeProducts, normalizeWeChatSection, persistAgent, repoWorkDir } from "./config.mjs"
 import { normalizeEventEnvelope } from "./core/schedule-events.mjs"
 import { runConfiguredScript } from "./core/executors.mjs"
 import { startOperation, finishOperation } from "./operations.mjs"
@@ -211,6 +211,18 @@ function feishuEnvSnapshot(ctx) {
   }
 }
 
+// 微信环境快照：同上（wechat 无群/无 app id，只透运行状态与白名单规模）。
+function weChatEnvSnapshot(ctx) {
+  const w = ctx.cfg?.wechat ?? {}
+  if (!w?.enabled) return { enabled: false }
+  return {
+    enabled: true,
+    running: ctx.wechat?.view?.()?.running,
+    loggedIn: ctx.wechat?.view?.()?.loginState === "ok",
+    allowUsers: w.allowUsers ?? [],
+  }
+}
+
 // 编排提示词：配置给了路径就读那份（运行时副本、人工可改）；没给就用代码内置的。
 // 给了路径但读不到 / 是空文件，仍然直接报错，不悄悄退回内置（那样人改了却不知道没生效）。
 // lane=merge 读合并会话提示词，其余读派单会话提示词。
@@ -302,8 +314,8 @@ export async function deliverNewSession(ctx, { text = "", kind = "", repo = "", 
     fixed, projectDir: dc.projectDir, product: dc.product, kind, text,
     running, maxRunning, lane: laneName,
   })
-  // 运行环境现采现注：飞书通道状态与回投目标随配置即时生效，服务免重启。
-  const env = runtimeEnvSection({ feishu: feishuEnvSnapshot(ctx) })
+  // 运行环境现采现注：飞书/微信通道状态与回投目标随配置即时生效，服务免重启。
+  const env = runtimeEnvSection({ feishu: feishuEnvSnapshot(ctx), wechat: weChatEnvSnapshot(ctx) })
   if (env) prompt += `\n\n${env}`
   const name = noticeSessionName({ prefix: cfg?.deliver?.namePrefix ?? "foreman", kind: laneName === "merge" ? "合并" : "派单" })
   const noWait = cfg?.deliver?.waitFirstReply !== true
@@ -1285,6 +1297,16 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
         } catch {}
         return r
       },
+      // wechat 渠道：bot.send 按 userId 直发（iLink 24h 主动窗；超窗错误进 last_error 重试链）。
+      wechat: async (event) => {
+        const gw = ctx.wechat
+        if (!gw || typeof gw.sendOutbound !== "function") throw new Error("微信通道未启用（wechat.enabled=false 或启动失败），wechat 渠道不可外发")
+        const r = await gw.sendOutbound(event.payload)
+        try {
+          gw.clearProcessing?.()
+        } catch {}
+        return r
+      },
     },
     onSent: (event) => mailAcceptanceSent(ctx, event),
     onFailed: (event, error) => mailAcceptanceFailed(ctx, event, error),
@@ -1313,6 +1335,9 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
         try {
           ctx.feishu?.markProcessing?.(events)
         } catch {}
+        try {
+          ctx.wechat?.markProcessing?.(events)
+        } catch {}
         const since = Date.now() - 2000
         return ctx.chat
           .deliver(events)
@@ -1323,6 +1348,9 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
           .catch((e) => {
             try {
               ctx.feishu?.clearProcessing?.()
+            } catch {}
+            try {
+              ctx.wechat?.clearProcessing?.()
             } catch {}
             throw e
           })
@@ -1476,6 +1504,57 @@ ${String(item.prompt ?? "").trim()}
     await startFeishuChannel()
     log(`飞书配置已保存并当场生效：enabled=${next.enabled} · 高优群 ${next.groups.high.length} · 白名单 ${next.allowUsers.length}`)
     return ctx.feishuView()
+  }
+
+  // 微信通道（个人微信 · ClawBot 官方协议）：enabled 才动态加载 SDK；iLink 长轮询收消息 → Inbox
+  // chat.message。回复不代推：deliver 包装带来源说明与建议命令，router agent 自己 foreman send 入
+  // Outbox。首次绑定要人扫码（二维码进 service.log 与 /api/wechat/qr.svg）；凭据落 dataDir，
+  // 重启免扫码。启动失败只记日志，不挡服务。
+  ctx.wechat = null
+  const startWeChatChannel = async () => {
+    if (!cfg.wechat?.enabled) return
+    try {
+      const { WeChatGateway } = await import("./wechat.mjs")
+      const wechatGateway = new WeChatGateway({ cfg, ctx, log })
+      await wechatGateway.start()
+      ctx.wechat = wechatGateway
+    } catch (e) {
+      log(`微信通道启动失败：${e.message}`)
+      ctx.wechat = null
+      ctx.wechatError = e.message
+    }
+  }
+  const stopWeChatChannel = () => {
+    try {
+      ctx.wechat?.stop()
+    } catch {}
+    ctx.wechat = null
+  }
+  await startWeChatChannel()
+
+  // 控制台「微信」面板：读当前配置 + 通道/绑定状态；保存 = 归一 → 写回 config.json → 通道热重启。
+  ctx.weChatView = () => ({
+    ok: true,
+    config: cfg.wechat,
+    gateway: ctx.wechat?.view?.() ?? null,
+    error: ctx.wechatError ?? "",
+  })
+  ctx.applyWeChat = async (patch = {}) => {
+    const merged = { ...cfg.wechat, ...patch }
+    const next = normalizeWeChatSection(merged)
+    let fileData = {}
+    try {
+      fileData = JSON.parse(fs.readFileSync(cfg.configFile, "utf8"))
+    } catch {}
+    fileData.wechat = next
+    fs.mkdirSync(path.dirname(cfg.configFile), { recursive: true })
+    fs.writeFileSync(cfg.configFile, JSON.stringify(fileData, null, 2) + "\n")
+    cfg.wechat = next
+    stopWeChatChannel()
+    ctx.wechatError = ""
+    await startWeChatChannel()
+    log(`微信配置已保存并当场生效：enabled=${next.enabled} · 白名单 ${next.allowUsers.length}`)
+    return ctx.weChatView()
   }
 
   // 控制台「项目」面板：读当前产品/工程；保存 = 同 loadConfig 一套校验 → 原子写回 config.json →
@@ -3376,6 +3455,13 @@ export async function handleRequest(ctx, req) {  const id = req?.id
             enabled: ctx.cfg.feishu?.enabled === true,
             running: false,
             ...(ctx.feishuError ? { error: ctx.feishuError } : {}),
+          },
+      wechat: ctx.wechat
+        ? { ...(ctx.wechat.view?.() ?? { enabled: true, running: true }) }
+        : {
+            enabled: ctx.cfg.wechat?.enabled === true,
+            running: false,
+            ...(ctx.wechatError ? { error: ctx.wechatError } : {}),
           },
       deliver: {
         mode: deliveryMode(ctx.cfg),

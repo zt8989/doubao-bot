@@ -21,7 +21,17 @@ export function outboundPayload(type, input = {}) {
     if (Boolean(text.trim()) === Boolean(markdown.trim())) throw new Error("send --type lark 的 --text 与 --markdown 必须且只能提供一个")
     return { channel, payload: { chatId, userId, ...(text.trim() ? { text } : { markdown }) } }
   }
-  throw new Error("send 需要 --type mail|lark|feishu")
+  if (channel === "wechat") {
+    // 微信只有私聊：chatId 就是发送者 userId（沿用飞书的 CLI 参数形状，配方文案统一）。
+    const chatId = String(input.chatId ?? "").trim()
+    const userId = String(input.userId ?? "").trim()
+    const text = String(input.text ?? "")
+    const markdown = String(input.markdown ?? "")
+    if (Boolean(chatId) === Boolean(userId)) throw new Error("send --type wechat 的 --chat-id 与 --user-id 必须且只能提供一个（chatId=微信发送者 id）")
+    if (Boolean(text.trim()) === Boolean(markdown.trim())) throw new Error("send --type wechat 的 --text 与 --markdown 必须且只能提供一个")
+    return { channel, payload: { chatId, userId, ...(text.trim() ? { text } : { markdown }) } }
+  }
+  throw new Error("send 需要 --type mail|lark|feishu|wechat")
 }
 
 export function enqueueOutbound(ctx, { type, input = {}, dedupeKey = "" } = {}) {

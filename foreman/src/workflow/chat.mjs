@@ -33,18 +33,27 @@ function chatText(message) {
   return text.slice(text.indexOf(marker) + marker.length).trim()
 }
 
-// 投递包装：标记头是控制台/账本识别 user 气泡的锚（别改字面）；飞书来源的消息附一行
+// 投递包装：标记头是控制台/账本识别 user 气泡的锚（别改字面）；IM 来源的消息附一行
 // 来源说明 + 建议回复命令——回复发到哪由 router agent 自己决定、自己调 foreman send 入
 // Outbox（直发配方），管道只负责把「inbox 来源是什么、建议推到哪里」说清楚，不代推。
+const IM_SOURCE_NOTE = {
+  feishu: (p) => {
+    const where = p.chatType === "p2p" ? "飞书私聊" : "飞书群聊"
+    return `（本条来自${where}，chatId=${p.chatId}。要回复就在飞书发：foreman send --type feishu --chat-id ${p.chatId} --markdown "<回复内容>"；无需回复或只在控制台说明即可的，就不要发。）`
+  },
+  wechat: (p) =>
+    `（本条来自微信私聊，chatId=${p.chatId}。要回复就在微信发：foreman send --type wechat --chat-id ${p.chatId} --markdown "<回复内容>"；微信只允许在最近 24h 内有来消息的会话主动发；无需回复或只在控制台说明即可的，就不要发。）`,
+}
+
 export function noticeOf(event) {
   const text = `【Chat UI 用户消息】\n${String(event.text ?? "").trim()}`
   const p = event.payload ?? {}
-  if (p.source !== "feishu" || !String(p.chatId ?? "").trim()) return text
-  const where = p.chatType === "p2p" ? "飞书私聊" : "飞书群聊"
+  const note = IM_SOURCE_NOTE[String(p.source ?? "")]
+  if (!note || !String(p.chatId ?? "").trim()) return text
   const imageNote = p.imagePath
     ? `；随信附图片文件 ${p.imagePath}，先用 Read 工具打开图片看内容再回答`
     : ""
-  return `${text}\n\n（本条来自${where}，chatId=${p.chatId}${imageNote}。要回复就在飞书发：foreman send --type feishu --chat-id ${p.chatId} --markdown "<回复内容>"；无需回复或只在控制台说明即可的，就不要发。）`
+  return `${text}\n\n${note(p)}${imageNote}`
 }
 
 /**
