@@ -366,6 +366,37 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
         return sendJson(res, 200, r)
       }
 
+      if (pathname === "/api/task-ledger") {
+        // Task 账本（agent_tasks 表）：GET 列表；POST 按 op 转发到 task RPC（close 串联收摊在 RPC 里）。
+        if (req.method === "GET") {
+          if (typeof onRpc !== "function") return sendJson(res, 501, { ok: false, error: "rpc_not_enabled" })
+          return sendJson(res, 200, await onRpc({ id: "http-task-ledger", cmd: "task list" }))
+        }
+        if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" })
+        if (typeof onRpc !== "function") return sendJson(res, 501, { ok: false, error: "rpc_not_enabled" })
+        let body
+        try {
+          body = await readBody(req)
+        } catch (e) {
+          return sendJson(res, 400, { ok: false, error: e.code || "bad_request", message: e.message })
+        }
+        const opMap = { new: "task new", memo: "task memo", bind: "task bind", unbind: "task unbind", close: "task close", show: "task show" }
+        const cmd = opMap[String(body?.op ?? "")]
+        if (!cmd) return sendJson(res, 400, { ok: false, error: "bad_op", message: "op 只支持 new|memo|bind|unbind|close|show" })
+        const r = await onRpc({
+          id: `http-task-${body.op}`,
+          cmd,
+          name: String(body?.name ?? "").trim(),
+          memo: body?.memo ?? body?.text ?? "",
+          agent: String(body?.agent ?? "").trim(),
+          issue: String(body?.issue ?? "").trim(),
+          issues: body?.issues ?? "",
+          agents: body?.agents ?? "",
+          state: String(body?.state ?? "").trim(),
+        })
+        return sendJson(res, 200, r)
+      }
+
       if (pathname === "/api/snapshot") {
         return sendJson(res, 200, await snapshotNow((url.searchParams.get("day") || "").trim()))
       }

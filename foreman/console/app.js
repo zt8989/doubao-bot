@@ -405,6 +405,203 @@ class FmPagination extends LitElement {
 }
 
 /* ---------------- 今日任务（可展开看每个节点的详情） ---------------- */
+/* ---------------- Task 账本：一个 task 串多个 agent 与多张工单，一键收摊 ---------------- */
+class FmTaskLedger extends LitElement {
+  static properties = {
+    tasks: { attribute: false },
+    busy: { type: String },
+    error: { type: String },
+    note: { type: String },
+  }
+  createRenderRoot() {
+    return this
+  }
+  constructor() {
+    super()
+    this.tasks = []
+    this.busy = ""
+    this.error = ""
+    this.note = ""
+    this._timer = null
+  }
+  connectedCallback() {
+    super.connectedCallback()
+    this.load()
+    this._timer = setInterval(() => this.load(), 15000)
+  }
+  disconnectedCallback() {
+    clearInterval(this._timer)
+    super.disconnectedCallback()
+  }
+  val(name) {
+    return this.querySelector(`[data-task-field="${name}"]`)
+  }
+  rowVal(name) {
+    return this.querySelector(`[data-task-row="${name}"]`)
+  }
+  async load() {
+    if (this.busy) return
+    try {
+      const res = await fetch("/api/task-ledger", { cache: "no-store" })
+      const body = await res.json()
+      if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`)
+      this.tasks = body.tasks || []
+      this.error = ""
+    } catch (e) {
+      this.error = `拿不到 task 账本：${e.message}`
+    }
+  }
+  async act(payload, busyLabel, noteText) {
+    if (this.busy) return
+    this.busy = busyLabel
+    this.error = ""
+    this.note = ""
+    try {
+      const res = await fetch("/api/task-ledger", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      })
+      const body = await res.json()
+      if (!res.ok || body.ok === false) throw new Error(body.message || body.error || `HTTP ${res.status}`)
+      this.note = noteText
+      await this.load()
+    } catch (e) {
+      this.error = `${busyLabel}失败：${e.message}`
+    } finally {
+      this.busy = ""
+    }
+  }
+  create() {
+    const name = (this.val("new-name")?.value || "").trim()
+    if (!name || this.busy) return
+    this.act(
+      {
+        op: "new",
+        name,
+        memo: (this.val("new-memo")?.value || "").trim(),
+        issues: (this.val("new-issue")?.value || "").trim(),
+      },
+      "新建",
+      `task ${name} 已建`,
+    ).then(() => {
+      const f = this.val("new-name")
+      if (f) {
+        f.value = ""
+        this.val("new-memo").value = ""
+        this.val("new-issue").value = ""
+      }
+    })
+  }
+  close(t) {
+    if (this.busy) return
+    const agents = (t.agents || []).length
+    const issues = (t.issues || []).length
+    if (!confirm(`收摊「${t.name}」将串联关闭 ${agents} 个 agent（打断进程 + 关 herdr workspace）与 ${issues} 张工单（gitea close），memo 留档。确认？`)) return
+    this.act({ op: "close", name: t.name }, "收摊", `task ${t.name} 已收摊`).then(() => {
+      if (this.note && this.error === "") this.note = `${this.note}（agent 关 ${t.agents.length}、工单关 ${t.issues.length}；失败项见服务日志）`
+    })
+  }
+  saveMemo(t) {
+    const input = this.rowVal(`memo-${t.name}`)
+    const memo = (input?.value ?? "").trim()
+    if (memo === (t.memo || "").trim()) return
+    this.act({ op: "memo", name: t.name, memo }, "存备忘", `task ${t.name} 备忘已更新`)
+  }
+  bind(t, what) {
+    const input = this.rowVal(`bind-${t.name}-${what}`)
+    const v = (input?.value || "").trim()
+    if (!v || this.busy) return
+    this.act({ op: "bind", name: t.name, [what]: v }, `挂${what === "agent" ? " agent" : "工单"}`, `已挂到 ${t.name}`).then(() => {
+      if (input) input.value = ""
+    })
+  }
+  unbind(t, what, v) {
+    if (this.busy) return
+    this.act({ op: "unbind", name: t.name, [what]: v }, "解绑", `已从 ${t.name} 解绑 ${v}`)
+  }
+  render() {
+    const open = this.tasks.filter((t) => t.state === "open")
+    const closed = this.tasks.filter((t) => t.state !== "open")
+    return html`
+      <section class="panel task-ledger">
+        <div class="panel-head">
+          <h2>Task 账本</h2>
+          <div class="panel-side"><span class="hint">一个 task 串多个 agent 会话与多张工单；收摊 = 串联关闭全部绑定 agent（打断进程 + 关 herdr workspace）与工单。memo/绑定关系落库，重启不失效。</span></div>
+        </div>
+        ${this.error ? html`<div class="sched-error">${this.error}</div>` : ""}
+        ${this.note ? html`<div class="sched-note schedule-message">${this.note}</div>` : ""}
+        <div class="ledger-new">
+          <input data-task-field="new-name" placeholder="task 名称（如：147-缺省位反转）" spellcheck="false" />
+          <input data-task-field="new-memo" placeholder="一句话目标（memo）" spellcheck="false" />
+          <input data-task-field="new-issue" placeholder="工单 repo#N（可逗号多个）" spellcheck="false" />
+          <button class="ghost" ?disabled=${this.busy !== ""} @click=${() => this.create()}>${this.busy === "新建" ? "建中…" : "建 task"}</button>
+        </div>
+        ${open.length
+          ? html`
+              <div class="table-wrap">
+                <table class="tasks ledger-table">
+                  <tbody>
+                    ${open.map(
+                      (t) => html`
+                        <tr>
+                          <td class="ledger-name">
+                            <span class="ledger-title">${t.name}</span>
+                            <span class=${"badge " + (t.state === "open" ? "working" : "done")}>${t.state}</span>
+                          </td>
+                          <td class="ledger-memo">
+                            <input
+                              data-task-row="memo-${t.name}"
+                              .value=${t.memo || ""}
+                              placeholder="（无备忘）"
+                              spellcheck="false"
+                              @keydown=${(e) => e.key === "Enter" && this.saveMemo(t)}
+                            />
+                            <button class="ghost" ?disabled=${this.busy !== ""} @click=${() => this.saveMemo(t)}>存</button>
+                          </td>
+                          <td class="ledger-binds">
+                            <span class="hint">agent：</span>
+                            ${(t.agents || []).length
+                              ? t.agents.map(
+                                  (a) => html`<span class="ledger-chip"
+                                    >${a}<button class="ledger-x" title="解绑" ?disabled=${this.busy !== ""} @click=${() => this.unbind(t, "agent", a)}>×</button></span
+                                  >`,
+                                )
+                              : html`<span class="hint">—</span>`}
+                            <input data-task-row="bind-${t.name}-agent" placeholder="挂 agent…" spellcheck="false" @keydown=${(e) => e.key === "Enter" && this.bind(t, "agent")} />
+                          </td>
+                          <td class="ledger-binds">
+                            <span class="hint">工单：</span>
+                            ${(t.issues || []).length
+                              ? t.issues.map(
+                                  (i) => html`<span class="ledger-chip"
+                                    >${i}<button class="ledger-x" title="解绑" ?disabled=${this.busy !== ""} @click=${() => this.unbind(t, "issue", i)}>×</button></span
+                                  >`,
+                                )
+                              : html`<span class="hint">—</span>`}
+                            <input data-task-row="bind-${t.name}-issue" placeholder="挂工单 repo#N…" spellcheck="false" @keydown=${(e) => e.key === "Enter" && this.bind(t, "issue")} />
+                          </td>
+                          <td class="ledger-act">
+                            <button class="ghost ledger-close" ?disabled=${this.busy !== ""} @click=${() => this.close(t)}
+                              >${this.busy === "收摊" ? "收摊中…" : "一键收摊"}</button
+                            >
+                          </td>
+                        </tr>
+                      `,
+                    )}
+                  </tbody>
+                </table>
+              </div>`
+          : html`<div class="empty"><div class="empty-title">还没有开着的 task</div><div class="empty-sub">上面建一个；router 派单时也会 task new 并把 agent/工单挂进来</div></div>`}
+        ${closed.length
+          ? html`<div class="ledger-closed">
+              <div class="hint">已收摊 ${closed.length} 个：${closed.map((t) => t.name).join("、")}</div>
+            </div>`
+          : ""}
+      </section>`
+  }
+}
+
 class FmTasks extends LitElement {
   static properties = {
     tasks: { attribute: false },
@@ -2656,6 +2853,7 @@ class FmConsole extends LitElement {
           : this.data
           ? html`
               <fm-stats .stats=${this.data.stats} .scope=${this.data.isToday === false ? this.data.day : "今日"}></fm-stats>
+              <fm-task-ledger></fm-task-ledger>
               <fm-tasks
                 .tasks=${this.data.tasks}
                 .sessions=${this.data.sessions}
@@ -2695,6 +2893,7 @@ customElements.define("fm-head", FmHead)
 customElements.define("fm-stats", FmStats)
 customElements.define("fm-pagination", FmPagination)
 customElements.define("fm-tasks", FmTasks)
+customElements.define("fm-task-ledger", FmTaskLedger)
 customElements.define("fm-queue", FmQueue)
 customElements.define("fm-schedules", FmSchedules)
 customElements.define("fm-im", FmIm)

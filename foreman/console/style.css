@@ -1614,3 +1614,46 @@ fm-chat { display: flex; flex: 1; width: 100%; min-height: 0; }
 .wechat-qr-box img {
   background: #fff;
 }
+
+/* Task 账本（tasks 页顶部面板） */
+.task-ledger .ledger-new {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border, #e5e5e5);
+}
+.task-ledger .ledger-new input {
+  flex: 1;
+  min-width: 120px;
+}
+.ledger-table td {
+  vertical-align: middle;
+  padding: 8px 10px;
+}
+.ledger-name { white-space: nowrap; }
+.ledger-title { font-weight: 600; margin-right: 8px; }
+.ledger-memo { display: flex; gap: 6px; align-items: center; min-width: 220px; }
+.ledger-memo input { flex: 1; min-width: 140px; }
+.ledger-binds { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ledger-binds input { width: 130px; }
+.ledger-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 8px;
+  border: 1px solid var(--border, #d9d9d9);
+  border-radius: 10px;
+  font-size: 12px;
+}
+.ledger-x {
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: #999;
+  font-size: 13px;
+  padding: 0 2px;
+}
+.ledger-x:hover { color: #d33; }
+.ledger-act { white-space: nowrap; text-align: right; }
+.ledger-close { color: #b33; }
+.ledger-closed { padding: 8px 12px; }
