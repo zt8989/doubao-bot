@@ -1342,14 +1342,32 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
         try {
           ctx.wechat?.markProcessing?.(events)
         } catch {}
+        // 2026-12-11 用户令（方案 B）：与 task.update 同语义——写进 router 队列即投递成功，
+        // 事件完成。转录确认降级为**看门狗**（后台跑，不阻塞完成、不触发重试）：超时只告警，
+        // 防的就是 2026-11-27 #353「报成功但输入被吞」的静默丢失。重试重新注入是
+        // 12-09 飞书 7 连发与今日 attempts=46 的根源，一并去除。
         const since = Date.now() - 2000
         return ctx.chat
           .deliver(events)
           .then(async (result) => {
-            await confirmChatDelivered(ctx, events, since, { runningFn: routerRunningFn(ctx) })
+            try {
+              await confirmChatDelivered(ctx, events, since, { runningFn: routerRunningFn(ctx) })
+            } catch (e) {
+              const texts = events.map((ev) => String(ev?.text ?? "").slice(0, 40)).join(" | ")
+              ctx.log?.(`[看门狗] chat.message 注入 router 队列后未上转录（疑似被吞，请人工核对 router 会话）：${texts} —— ${e.message}`)
+              ctx.consoleStore?.event({ kind: "chat_confirm_timeout", detail: texts })
+            } finally {
+              try {
+                ctx.feishu?.clearProcessing?.()
+              } catch {}
+              try {
+                ctx.wechat?.clearProcessing?.()
+              } catch {}
+            }
             return result
           })
           .catch((e) => {
+            // 只有 steer 本身失败（pane 死 / agent_gone / router 不存在）才算投递失败，事件回 Inbox 重试。
             try {
               ctx.feishu?.clearProcessing?.()
             } catch {}
