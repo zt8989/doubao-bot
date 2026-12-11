@@ -696,11 +696,12 @@ export async function openWorkSession(ctx, req = {}) {
     issueKey: issueKey || null,
     repo: issueKey ? issueKey.split("#")[0] : "",
     number: issueKey ? Number(issueKey.split("#")[1]) : null,
-    notifyTo: "",
+    // --notify：结论回投给指定会话（如 coordinator 自己），不填回落 router（taskOwner 兜底）。
+    notifyTo: String(req.notifyTo ?? "").trim(),
     parent: "",
     role,
   })
   if (ctx.state?.watchers) ctx.state.watchers.set(convId, { ...saved, source: "work" })
-  ctx.log?.(`工作会话已开（${role}）：${name} → ${convId}（已挂 watch，收工自动通知 router）`)
+  ctx.log?.(`工作会话已开（${role}）：${name} → ${convId}（已挂 watch，收工结论 → ${req.notifyTo || "router"}）`)
   return { ok: true, convId, name, role, promptFile, taskFile: taskFile, repo: repoDir, watch: saved }
 }

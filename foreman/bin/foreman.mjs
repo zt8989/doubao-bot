@@ -832,7 +832,7 @@ async function cmdSession(pos, flags) {
     if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
     return out({ ok: true, ...r })
   }
-  if (action !== "open") throw new Error("用法：foreman session open --role <岗位名> --issue <owner/repo>#<单号> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径>\n       foreman session archive <会话名|convId>")
+  if (action !== "open") throw new Error("用法：foreman session open --role <岗位名> --issue <owner/repo>#<单号> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径> [--notify <结论回投会话>]\n       foreman session archive <会话名|convId>")
   const r = await callRaw(await resolvePort(cfg), {
     id: "cli", cmd: "session open",
     role: strFlag(flags.role) || "coder",
@@ -841,6 +841,7 @@ async function cmdSession(pos, flags) {
     cwd: strFlag(flags.cwd),
     taskFile: strFlag(flags["task-file"]),
     name: strFlag(flags.name),
+    notifyTo: strFlag(flags.notify),
     cleanEnv: truthy(flags["clean-env"]),
   }, 120000)
   if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)

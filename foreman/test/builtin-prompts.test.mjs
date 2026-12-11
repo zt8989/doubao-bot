@@ -73,10 +73,10 @@ test("builtinPrompt：router 提示词含 foreman 工作会话分配口径（与
   assert.match(prompt, /只编排，不亲自执行/)
   assert.match(prompt, /researcher/)
   assert.doesNotMatch(prompt, /自行调研/)
-  // 验收：sit 合并后派 acceptance 串行跑全量，全绿才 clean 关单
-  assert.match(prompt, /--role acceptance/)
-  assert.match(prompt, /串行/)
-  assert.match(prompt, /验收全绿才能 `foreman clean`/)
+  // 2026-12-11 架构：路由只建 task、派 coordinator；验收/交付归交付链路
+  assert.match(prompt, /--role coordinator/)
+  assert.match(prompt, /通知交付助手/)
+  assert.match(prompt, /task close/)
 })
 
 test("builtinPrompt：router 决策单口径——先派调研会话再判去向", () => {
