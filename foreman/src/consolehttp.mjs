@@ -360,7 +360,9 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
         } catch (e) {
           return sendJson(res, 400, { ok: false, error: e.code || "bad_request", message: e.message })
         }
-        const r = await onRpc(body)
+        // rpcClient：调用方地址（127.0.0.1=本机 CLI/控制台；非回环=远端 HTTP 调用方）。
+        // stop 这类高危命令的审计要用——2026-12-11 服务被 stop RPC 干净退出却查不到调用方。
+        const r = await onRpc({ ...body, rpcClient: req.socket?.remoteAddress ?? "" })
         return sendJson(res, 200, r)
       }
 

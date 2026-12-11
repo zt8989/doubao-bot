@@ -3721,6 +3721,8 @@ export async function handleRequest(ctx, req) {  const id = req?.id
   }
 
   if (cmd === "stop") {
+    // 审计（2026-12-11 服务被 stop 干净退出查不到调用方）：谁在什么时候叫停的，进日志。
+    ctx?.log?.(`收到 stop RPC：serve 进程 3s 后退出（pid=${process.pid}，调用方=${String(req?.rpcClient ?? "未知")}）`)
     // 先回响应，再收口退出。close 会清定时器/worker/http 与 pid/port 文件；
     // serve 进程（FOREMAN_SERVE 标记，cmdServe 设置）收口完成后自行退出——
     // 测试/库调用没有这个标记，只 close 不退进程。
