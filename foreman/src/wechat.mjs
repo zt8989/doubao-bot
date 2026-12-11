@@ -65,8 +65,11 @@ export class WeChatGateway {
   #ac = null // 本实例的取消信号：gateway 热重启时 abort 旧 bot 的长轮询/登录链
   #lastExpiredLogAt = 0 // -14 日志限流
   #asciiQrLogged = false // 同一次绑定流程只在首张码打终端字符画（刷新码只记 URL）
+  #typingTimer = null // 「正在输入」续发定时器（worker 认领点亮、回复送出/投递失败熄灭）
+  #typingChatId = ""
 
-  constructor({ cfg, ctx, log = () => {} } = {}) {
+  constructor({ cfg, ctx, log = () => {}, typingIntervalMs = 8000 } = {}) {
+    this.typingIntervalMs = Number(typingIntervalMs) > 0 ? Number(typingIntervalMs) : 8000
     this.cfg = cfg
     this.ctx = ctx
     this.log = log
@@ -101,10 +104,41 @@ export class WeChatGateway {
       text: String(last.text || "").slice(0, 60),
       since: nowIso(),
     }
+    // 开工表态（openclaw/herms 式的微信对应物）：对发送者持续发「正在输入」，
+    // 微信的输入指示几秒就自动消失，靠定时续发罩住整个 router 处理窗口。
+    this.#startTypingLoop(this.status.processing.chatId)
   }
 
   clearProcessing() {
     this.status.processing = null
+    this.#stopTypingLoop()
+  }
+
+  // 正在输入循环：立即发一次 + 每 typingIntervalMs 续发；熄灭时 stopTyping 收尾。
+  // 全程 best-effort：SDK 没起/无上下文票据/网络抖动都吞掉，绝不影响消息处理。
+  #startTypingLoop(chatId) {
+    this.#stopTypingLoop()
+    if (!chatId || !this.bot || typeof this.bot.sendTyping !== "function") return
+    const beat = async () => {
+      try {
+        await this.bot.sendTyping(chatId)
+      } catch {}
+    }
+    beat()
+    this.#typingTimer = setInterval(beat, this.typingIntervalMs)
+    this.#typingChatId = chatId
+  }
+
+  #stopTypingLoop() {
+    if (this.#typingTimer) {
+      clearInterval(this.#typingTimer)
+      this.#typingTimer = null
+    }
+    const chatId = this.#typingChatId
+    this.#typingChatId = ""
+    if (chatId && this.bot && typeof this.bot.stopTyping === "function") {
+      this.bot.stopTyping(chatId).catch(() => {})
+    }
   }
 
   async start() {
@@ -205,6 +239,7 @@ export class WeChatGateway {
 
   stop() {
     // abort 本实例的登录/轮询链（单实例硬保证），再走 SDK 优雅停机。
+    this.#stopTypingLoop()
     try {
       this.#ac?.abort()
     } catch {}

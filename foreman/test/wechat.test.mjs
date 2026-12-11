@@ -139,8 +139,7 @@ test("WeChatGateway.onMessage：图片落盘并入箱（payload.imagePath），�
   assert.ok(logs.some((m) => m.includes("微信图片下载失败")))
 })
 
-test("WeChatGateway：worker 认领点亮处理中，回复送出/投递失败熄灭，view 透出", () => {
-  const { stateFile } = tmpCtx()
+test("WeChatGateway：worker 认领点亮处理中，回复送出/投递失败熄灭，view 透出", () => {  const { stateFile } = tmpCtx()
   const gateway = new WeChatGateway({
     cfg: { stateFile, wechat: wechatCfg() },
     ctx: { inbox: { enqueue: () => {} } },
@@ -164,6 +163,48 @@ test("WeChatGateway：worker 认领点亮处理中，回复送出/投递失败�
   // 非微信批次不点亮
   gateway.markProcessing([{ text: "x", payload: { source: "feishu", chatId: "oc_1" } }])
   assert.equal(gateway.status.processing, null)
+})
+
+test("WeChatGateway：处理中持续发「正在输入」，熄灭时 stopTyping 收尾（best-effort）", async (t) => {
+  const { stateFile } = tmpCtx()
+  const typings = []
+  const stops = []
+  const gateway = new WeChatGateway({
+    cfg: { stateFile, wechat: wechatCfg() },
+    ctx: { inbox: { enqueue: () => {} } },
+    log: () => {},
+    typingIntervalMs: 15,
+  })
+  gateway.bot = {
+    sendTyping: async (userId) => { typings.push(userId) },
+    stopTyping: async (userId) => { stops.push(userId) },
+  }
+  t.after(() => gateway.stop())
+
+  // worker 认领微信消息：立即发一次 typing，并按间隔续发
+  gateway.markProcessing([{ text: "微信问的", payload: { source: "wechat", chatType: "p2p", chatId: "wxid_boss", senderId: "wxid_boss" } }])
+  await new Promise((r) => setTimeout(r, 50))
+  assert.ok(typings.includes("wxid_boss"), "认领后要有 typing")
+  assert.ok(typings.length >= 2, `处理窗口内要续发（实际 ${typings.length} 次）`)
+
+  // 回复送出 → clearProcessing：停续发 + stopTyping 收尾
+  gateway.clearProcessing()
+  const afterClear = typings.length
+  assert.deepEqual(stops, ["wxid_boss"])
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(typings.length, afterClear, "熄灭后不再续发")
+
+  // typing 失败不拦处理：抛错也吞掉
+  gateway.bot.sendTyping = async () => { throw new Error("无票据") }
+  gateway.markProcessing([{ text: "再来一条", payload: { source: "wechat", chatType: "p2p", chatId: "wxid_b" } }])
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(gateway.status.processing.chatId, "wxid_b", "typing 失败不影响处理中状态")
+
+  // 没 bot（通道未起）：markProcessing 不炸
+  const off = new WeChatGateway({ cfg: { stateFile, wechat: wechatCfg() }, ctx: {}, log: () => {}, typingIntervalMs: 15 })
+  off.markProcessing([{ text: "x", payload: { source: "wechat", chatId: "wxid_c" } }])
+  assert.equal(off.status.processing.chatId, "wxid_c")
+  off.stop()
 })
 
 test("WeChatGateway.sendOutbound：bot.send 直发，chatId/userId 二选一，错误透出", async () => {
