@@ -496,6 +496,8 @@ async function cmdPickup(pos, flags) {
 async function cmdTask(pos, flags) {
   const cfg = loadConfig(flags.config)
   const sub = pos.shift()
+  // `foreman task report`：转发给主动回投命令（task 账本自身没有 report 子命令）
+  if (sub === "report") return cmdTaskReport(pos, flags)
   const name = String(pos.shift() ?? "").trim()
   const rpc = (extra = {}, timeout = 60000) => callRaw(resolveTarget(cfg), { id: "cli", cmd: `task ${sub}`, name, ...extra }, timeout)
   if (sub === "new") {
@@ -1113,7 +1115,6 @@ async function main() {
       return cmdSteer(pos, flags)
     case "hand":
       return cmdHand(pos, flags)
-    case "task":
     case "report":
       return cmdTaskReport(pos, flags)
     case "task":
