@@ -452,6 +452,11 @@ export class FeishuGateway {
       st.lastInboundAt = nowIso()
       book.save()
       // client 格式与 chat.send 的 cleanClientId 兼容（字母数字._:-），复用同一套去重与 UI 口径。
+      // IM 消息 1 分钟合并同类分批（2026-12-11 用户令）：同会话消息进同一合并组，
+      // available_at 每条顺延 1 分钟（滚动静默窗），窗内的消息合并成一条投给 router；
+      // Chat UI 的消息不走这条（实时）。
+      const coalesceKey = `chat:im:${verdict.chatType}:${verdict.chatId}`
+      const availableAt = new Date(Date.now() + 60000).toISOString()
       this.ctx.inbox.enqueue({
         kind: "chat.message",
         text: inboxText,
@@ -466,6 +471,9 @@ export class FeishuGateway {
         },
         dedupeKey: `chat:message:${clientId}`,
         dedupeMode: "forever",
+        coalesceKey,
+        coalesceMode: "append",
+        availableAt,
       })
       this.log(`飞书消息已入箱：${verdict.chatType} ${verdict.messageId.slice(-8)}（${inboxText.length} 字${imagePath ? "，含图片" : ""}）`)
     } catch (e) {

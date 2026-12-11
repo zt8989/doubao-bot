@@ -297,3 +297,51 @@ test("同进程写入后直接 wake Worker，无需等待轮询", async () => {
   assert.equal(store.counts().done, 1)
   await worker.stop()
 })
+
+
+test("append 合并：同组 pending 文本追加、available_at 顺延、中间行 merged（IM 1 分钟分批）", () => {
+  const store = new InboxStore(new DatabaseSync(":memory:"))
+  const t0 = new Date(Date.now() - 120000).toISOString()
+  const first = store.enqueue({
+    kind: "chat.message", text: "第一条", payload: { source: "wechat", chatId: "wx_1" },
+    dedupeKey: "c:1", coalesceKey: "chat:im:p2p:wx_1", coalesceMode: "append",
+    availableAt: new Date(Date.now() - 60000).toISOString(),
+  }, new Date(t0))
+  assert.equal(first.status, "pending")
+  const second = store.enqueue({
+    kind: "chat.message", text: "第二条", payload: { source: "wechat", chatId: "wx_1" },
+    dedupeKey: "c:2", coalesceKey: "chat:im:p2p:wx_1", coalesceMode: "append",
+    availableAt: new Date(Date.now() + 60000).toISOString(),
+  })
+  assert.equal(second.status, "pending", "合并进首行而不是新行")
+  assert.equal(second.merged, 1)
+  const third = store.enqueue({
+    kind: "chat.message", text: "第三条", payload: { source: "wechat", chatId: "wx_1" },
+    dedupeKey: "c:3", coalesceKey: "chat:im:p2p:wx_1", coalesceMode: "append",
+    availableAt: new Date(Date.now() + 65000).toISOString(),
+  })
+  assert.equal(third.merged, 1, "上一轮已并入首行：本轮只有一行 pending 待并")
+  // append 语义：后续写入都并入首行（second/third 返回的就是首行 id），不产生新行
+  assert.equal(second.id, first.id)
+  assert.equal(third.id, first.id)
+  const merged = store.get(first.id)
+  assert.equal(merged.text, "第一条\n\n第二条\n\n第三条", "三条文本按序追加")
+  assert.equal(merged.status, "pending")
+  assert.ok(merged.availableAt > new Date(Date.now() + 50000).toISOString(), "available_at 顺延到最后一条的投递点")
+  // 不同组不受影响：新组首条正常 pending
+  const other = store.enqueue({
+    kind: "chat.message", text: "别的会话", payload: {},
+    dedupeKey: "c:4", coalesceKey: "chat:im:p2p:wx_2", coalesceMode: "append",
+  })
+  assert.equal(other.status, "pending")
+})
+
+test("replace 合并（task.update 口径）不受 append 影响：同类 pending 仍被最新替换", () => {
+  const store = new InboxStore(new DatabaseSync(":memory:"))
+  store.enqueue({ kind: "task.update", text: "旧", payload: {}, dedupeKey: "t:1a", coalesceKey: "task:x:update" })
+  store.enqueue({ kind: "task.update", text: "新", payload: {}, dedupeKey: "t:1b", coalesceKey: "task:x:update" })
+  const pending = store.list({ status: "pending" }).filter((e) => e.coalesceKey === "task:x:update" || e.text === "新")
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].text, "新")
+  assert.equal(store.list({ status: "dropped" }).filter((e) => e.reason === "superseded").length >= 1, true)
+})

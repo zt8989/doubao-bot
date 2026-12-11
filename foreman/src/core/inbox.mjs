@@ -120,7 +120,7 @@ export class InboxStore {
   }
 
   // 调用方必须已持有 tx；Schedule 用它把「推进下次时间 + 写事件」放在同一事务。
-  _enqueue({ kind, text = "", payload = {}, dedupeKey = "", coalesceKey = "", availableAt = "", expiresAt = "", dedupeMode = "active" }, now = new Date()) {
+  _enqueue({ kind, text = "", payload = {}, dedupeKey = "", coalesceKey = "", coalesceMode = "replace", availableAt = "", expiresAt = "", dedupeMode = "active" }, now = new Date()) {
     if (!String(kind || "").trim()) throw new Error("Inbox 事件缺少 kind")
     const at = iso(now)
     if (dedupeKey) {
@@ -136,8 +136,29 @@ export class InboxStore {
       }
     }
     let superseded = 0
+    let merged = 0
     if (coalesceKey) {
-      // processing 无法撤回，只替换尚未开始的 pending；处理中到达的新事件留给下一轮。
+      // 追加合并（2026-12-11 用户令：IM 消息 1 分钟合并同类分批）：同类 pending 事件的文本
+      // 追加进最早一条（不丢内容），available_at 顺延到新事件的投递点（滚动静默窗），
+      // 中间行标 merged；processing 无法撤回，处理中到达的新事件留给下一轮。
+      if (coalesceMode === "append") {
+        const pendings = this.db.prepare(`
+          SELECT id, text FROM agent_inbox WHERE coalesce_key = ? AND status = 'pending' ORDER BY id ASC
+        `).all(coalesceKey)
+        if (pendings.length) {
+          const first = pendings[0]
+          const mergedText = [...pendings.map((p) => p.text), text].filter((t) => String(t ?? "").trim()).join("\n\n")
+          this.db.prepare("UPDATE agent_inbox SET text = ?, available_at = ?, updated_at = ? WHERE id = ?")
+            .run(mergedText, availableAt || at, at, first.id)
+          this.db.prepare(`
+            UPDATE agent_inbox SET status = 'dropped', reason = 'merged', updated_at = ?
+            WHERE coalesce_key = ? AND status = 'pending' AND id != ?
+          `).run(at, coalesceKey, first.id)
+          return { id: Number(first.id), status: "pending", merged: pendings.length }
+        }
+      }
+      // 替换合并（task.update 口径）：processing 无法撤回，只替换尚未开始的 pending；
+      // 处理中到达的新事件留给下一轮。
       const result = this.db.prepare(`
         UPDATE agent_inbox SET status = 'dropped', reason = 'superseded', updated_at = ?
         WHERE coalesce_key = ? AND status = 'pending'
