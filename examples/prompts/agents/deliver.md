@@ -30,8 +30,7 @@ python3 -I scripts/usb-deliver.py --ref sit-20261217 --round <YYYYMMDD-轮名> -
 #    盘没挂：加 --stage-only 暂存到 usb-stage/<round>/winai/，盘挂载后对暂存树手动 sync。
 #    输出自带：写 N/跳 N/陈旧 N + 各包 md5 + 回放 0 异常；exit 1=有异常，不得算合格交付。
 
-# 4) 回报
-foreman task report --text "<S1-S4 判定表 + 四仓 origin tip + 上盘/跳过清单 + 各包 md5 + 遗留风险>"
+# 4) 回报（收工即完）：把 S1-S4 判定表 + 四仓 origin tip + 上盘/跳过清单 + 各包 md5 + 遗留风险 写进最后一轮回复——结论自动进 Inbox 投给开你的发起方（定时轮询兜底）。要立即送达就主动推一条：`foreman task report --text "<结论全文>"`（进 Inbox 投给发起方，与轮询同源指纹不会重复）。
 ```
 
 ### 辅助脚本（异常时用，不进主线）

@@ -52,6 +52,8 @@ const HELP = `foreman — 接单编排 + 常驻服务
   foreman send --type lark (--chat-id <oc_...>|--user-id <ou_...>) (--text <正文>|--markdown <正文>)
   foreman send --type feishu --chat-id <oc_...> (--text <正文>|--markdown <正文>) [--dedupe-key <键>]
   foreman send --type wechat --chat-id <微信发送者id> (--text <正文>|--markdown <正文>) [--dedupe-key <键>]
+  foreman task report --text <结论> [--file <结论文档>] [--session <会话名|convId>]
+                    # 主动把结论推一条进 Inbox（投给发起方；与轮询同源指纹免重）
   foreman task new <名称> [--memo "<一句话目标>"] [--issue <repo#N>[,repo#M...]] [--agent <会话名>]
   foreman task bind|unbind <名称> --agent <会话名> [--issue <repo#N>]
   foreman task memo <名称> --text "<备忘>"
@@ -419,6 +421,20 @@ async function cmdWs(pos, flags) {
   }
   const r = await callRaw(resolveTarget(cfg), req, 300000)
   if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
+  return out({ ok: true, ...r })
+}
+
+// foreman task report：主动把结论推一条进 Inbox（投给开你会话的发起方）。
+// 指纹与轮询同源（status chars/head/tail），主动上报后轮询对同一轮免重——双通道只重不丢。
+async function cmdTaskReport(pos, flags) {
+  const cfg = loadConfig(flags.config)
+  const fileFlag = strFlag(flags.file)
+  const text = strFlag(flags.text) || (fileFlag ? fs.readFileSync(fileFlag, "utf8") : "")
+  if (!text.trim()) throw new Error("用法：foreman task report --text <结论> [--file <结论文档>] [--session <会话名|convId>]")
+  const session = strFlag(flags.session) || String(process.env.HERDR_PANE_ID ?? "").trim()
+  if (!session) throw new Error("认不出会话身份（环境里没有 HERDR_PANE_ID）：请显式 --session <会话名|convId>")
+  const r = await callRaw(await resolvePort(cfg), { id: "cli", cmd: "task report", text, session }, 60000)
+  if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
   return out({ ok: true, ...r })
 }
 
@@ -832,7 +848,14 @@ async function cmdSession(pos, flags) {
     if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
     return out({ ok: true, ...r })
   }
-  if (action !== "open") throw new Error("用法：foreman session open --role <岗位名> --issue <owner/repo>#<单号> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径> [--notify <结论回投会话>]\n       foreman session archive <会话名|convId>")
+  if (action === "history") {
+    const target = String(pos[1] ?? strFlag(flags.target) ?? "").trim()
+    if (!target) throw new Error("用法：foreman session history <会话名|sess_开头的会话id> [--max-chars <字数>]")
+    const r = await callRaw(await resolvePort(cfg), { id: "cli", cmd: "session history", target, maxChars: Number(flags["max-chars"]) || 60000 }, 120000)
+    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
+    return out(r)
+  }
+  if (action !== "open") throw new Error("用法：foreman session open --role <岗位名> --issue <owner/repo>#<单号> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径> [--notify <结论回投会话>]\n       foreman session history <会话名|sess_会话id> [--max-chars <字数>]\n       foreman session archive <会话名|convId>")
   const r = await callRaw(await resolvePort(cfg), {
     id: "cli", cmd: "session open",
     role: strFlag(flags.role) || "coder",
@@ -1088,6 +1111,9 @@ async function main() {
       return cmdSteer(pos, flags)
     case "hand":
       return cmdHand(pos, flags)
+    case "task":
+    case "report":
+      return cmdTaskReport(pos, flags)
     case "task":
       return cmdTask(pos, flags)
     case "build":

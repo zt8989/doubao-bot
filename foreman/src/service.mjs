@@ -3007,6 +3007,53 @@ export async function handleRequest(ctx, req) {  const id = req?.id
     return ok(results)
   }
 
+  // 任意会话历史（researcher 复盘/找优化用）：zcode 载体直读转录；载体没有此能力时明确报错。
+  if (cmd === "session history") {
+    const target = String(req.target ?? "").trim()
+    if (!target) return fail("bad_request", "session history 需要 target（账本会话名或 sess_ 开头的会话 id）")
+    if (typeof ctx.session?.history !== "function") return fail("no-session-adapter", "当前载体不支持读会话历史")
+    return ok(await ctx.session.history(target, { maxChars: Number(req.maxChars) || 60000 }))
+  }
+
+  // 主动回投（2026-12-12 恢复，新语义）：结论作为 task.update 进 Inbox，投给该会话的发起方
+  // （watch.notifyTo）；指纹与轮询同源（status 的 chars/head/tail），主动上报后轮询对同一轮免重——
+  // 旧版用 selfReportedAt 挡轮询，投递失败就丢结论；现在双通道共享指纹，只重不丢。
+  if (cmd === "task report") {
+    const text = String(req?.text ?? "").trim()
+    const sessionId = String(req?.session ?? "").trim()
+    if (!text) return fail("bad_request", "task report 需要 --text（结论正文）或 --file <结论文档>")
+    if (!sessionId) return fail("bad_request", "task report 缺会话身份：在工作会话内直接跑（自动识别），或显式 --session <会话名|convId>")
+    const ledger = ctx.session?.ledger ?? ctx.session?.driver?.ledger ?? null
+    let entry = null
+    try {
+      entry = ledger?.targetForResume?.(sessionId) ?? null
+    } catch {
+      entry = null
+    }
+    if (!entry) return fail("not-found", `解析不出会话：${sessionId}`)
+    const target = String(entry.key)
+    const book = new Book(ctx.cfg.stateFile)
+    const watch = (book.watch ?? []).find((w) => String(w.target) === target)
+    const watcher = {
+      target,
+      name: String(entry.name ?? target),
+      issueKey: watch?.issueKey ?? null,
+      repo: watch?.repo ?? "",
+      number: watch?.number ?? null,
+      notifyTo: String(watch?.notifyTo ?? ""),
+      parent: "",
+    }
+    let fingerprint = `self:${Date.now()}`
+    try {
+      const st = await ctx.session.status?.(target)
+      if (st && Object.keys(st).length) fingerprint = fingerprintOf(st)
+    } catch {}
+    const published = enqueueTaskUpdate({ ...ctx, book }, { watcher, phase: "finished", fingerprint, finalText: text })
+    if (!published.ok) return fail("enqueue-failed", `主动回投未入箱：${published.reason}（定时轮询会兜底）`)
+    ctx.log?.(`主动回投已入箱 ${target}（task report）→ ${published.owner}；指纹 ${fingerprint} 对轮询免重`)
+    return ok({ ok: true, eventId: published.id, status: published.status, owner: published.owner, target, fingerprint })
+  }
+
   // router 编排专用：把审查意见等续说给既有工作会话（输入排队，立即返回）。
   if (cmd === "session steer") {
     const target = String(req?.target ?? "").trim()

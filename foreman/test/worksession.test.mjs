@@ -206,6 +206,37 @@ test("session steer：显式续说清掉上一轮 idle，续说轮的收工才�
   assert.equal(after.gone, undefined, "未落 gone 时不该凭空造出 gone")
 })
 
+test("task report：主动回投进 Inbox 投给发起方（watch.notifyTo）+ 与轮询同源指纹", async () => {
+  const { ctx } = fixture()
+  const stateFile = ctx.cfg.stateFile
+  const rb = new Book(stateFile)
+  rb.data.router = { convId: "router-x", name: "foreman-router-x", createdAt: new Date().toISOString(), lastSentAt: new Date().toISOString() }
+  rb.setWatch({ target: "zcode-acc-1", name: "foreman-验收-x", issueKey: "demo/x#7", repo: "demo/x", number: 7, notifyTo: "conv-coord", role: "coder" })
+  rb.save()
+  ctx.session = {
+    ledger: { targetForResume: (t) => ({ key: "zcode-acc-1", name: "foreman-验收-x" }) },
+    status: async () => ({ chars: 321, head: "H", tail: "T", finished: true }),
+  }
+  const enqueued = []
+  ctx.inbox = { enqueue: (ev) => { enqueued.push(ev); return { id: 7, status: "pending" } } }
+
+  const r = await handleRequest(ctx, { id: "cli", cmd: "task report", text: "全绿：321 个用例", session: "zcode-acc-1" })
+  assert.equal(r.ok, true)
+  assert.equal(r.owner, "conv-coord", "投给发起方（watch.notifyTo）")
+  assert.equal(enqueued.length, 1)
+  assert.equal(enqueued[0].payload.taskId, "zcode-acc-1")
+  assert.equal(enqueued[0].payload.owner, "conv-coord", "投递目标=发起方")
+  assert.match(enqueued[0].text, /全绿：321 个用例/)
+  // 同源指纹 = status 的 chars/head/tail（轮询 judgePoll 同一算法）：主动上报后轮询免重
+  const { fingerprintOf } = await import("../src/service.mjs")
+  assert.equal(r.fingerprint, fingerprintOf({ chars: 321, head: "H", tail: "T" }))
+  assert.equal(enqueued[0].payload.fingerprint, r.fingerprint)
+
+  // 缺会话身份直接拒绝
+  const bad = await handleRequest(ctx, { id: "cli", cmd: "task report", text: "x" })
+  assert.equal(bad.ok, false)
+})
+
 // ---- 工作区校验（工单 #11）：目录须为存在的 git worktree，带 --issue 时分支须与工单对应 ----
 
 test("openWorkSession：普通非仓库目录拒开，报错含 ws add 指引", async () => {
