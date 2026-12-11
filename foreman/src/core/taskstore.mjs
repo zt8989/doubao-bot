@@ -48,6 +48,7 @@ export class TaskStore {
   new(name, { memo = "", issues = [], agents = [] } = {}) {
     const key = String(name ?? "").trim()
     if (!key) throw new Error("task 名称不能为空")
+    if (!String(memo ?? "").trim()) throw new Error('task 必须携带 Goal：--memo "<一句话目标>" 不能为空')
     const now = new Date().toISOString()
     try {
       this.db.prepare(

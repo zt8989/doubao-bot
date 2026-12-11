@@ -608,46 +608,31 @@ export async function openWorkSession(ctx, req = {}) {
   // 岗位解析即校验（2026-12-10 起）：内置四岗随代码走；~/.foreman/agents/<role>.md 为外置岗位，
   // 扔一个 名称.md 进去就是新岗位，解析现读、服务免重启。解析失败在这里就抛，不开会话。
   const promptFile = builtinPromptPath(role)
-  const issueKey = String(req.issue ?? "").trim()
   const repoFlag = expandHome(String(req.repo ?? "").trim())
   const cwdFlag = expandHome(String(req.cwd ?? "").trim())
   const taskFile = expandHome(String(req.taskFile ?? "").trim())
   if (repoFlag && cwdFlag) throw new Error("--repo 与 --cwd 二选一：worktree 用 --repo，普通目录（reviewer/researcher/acceptance 用现成目录）用 --cwd")
   const repoDir = cwdFlag || repoFlag
-  if (issueKey && !/^[^\s#]+#\d+$/.test(issueKey)) throw new Error(`issue 要是 owner/repo#单号 形态：${issueKey}`)
   if (!repoDir || !fs.existsSync(repoDir)) throw new Error(`--repo/--cwd 要是存在的目录：${repoDir || "（缺）"}。工作区还没建？--repo 场景先 foreman ws add --repo <工程名|owner/name> --issue <owner/name>#<单号>，再把它返回的 worktree 绝对路径传给 session open`)
   if (!taskFile || !fs.existsSync(taskFile)) throw new Error(`task-file 要是存在的任务包文件：${taskFile || "（缺）"}`)
-  // 工作区校验（工单 #11）：--repo 必须是真实 git worktree/仓库；带 --issue 时分支须与工单对应。
+  // 工作区校验（工单 #11）：--repo 必须是真实 git worktree/仓库。
   // 在开会话之前把关：空目录/错分支的会话只会让编码智能体在错误的地方开工。
   // --cwd 不在此列：reviewer/researcher/acceptance 用现成普通目录（--cwd 口径），不必是 git 仓。
   if (repoFlag && !fs.existsSync(path.join(repoDir, ".git"))) {
     throw new Error(`repo 不是 git 仓库/worktree（缺 .git）：${repoDir}。先 foreman ws add --repo <工程名|owner/name> --issue <owner/name>#<单号> 建正规工作区，再把它返回的 worktree 绝对路径传给 session open`)
   }
-  if (issueKey) {
-    const book = new Book(ctx.cfg.stateFile)
-    const rec = book.issue(issueKey) ?? null
-    const wsList = Array.isArray(rec?.workspaces) && rec.workspaces.length
-      ? rec.workspaces
-      : rec?.worktree
-        ? [{ repo: rec.repo ?? "", branch: rec.branch ?? "", worktree: rec.worktree }]
-        : []
-    const matched = wsList.find((w) => String(w?.worktree ?? "") === repoDir)
-    const ledgerBranch = String(matched?.branch ?? "").trim()
-    let actual = ""
-    try {
-      // branch --show-current：空仓库（unborn 分支）也读得出分支名，rev-parse HEAD 会 128
-      actual = String((await git(["branch", "--show-current"], { cwd: repoDir })).stdout ?? "").trim()
-    } catch {}
-    // 对应口径：账本记录的分支，或 issueBranch 的命名族 fix/issue-<N>[-slug]
-    const number = Number(issueKey.split("#")[1])
-    const patternOk = actual === `fix/issue-${number}` || new RegExp(`^fix/issue-${number}-`).test(actual)
-    if (!actual || (!patternOk && (!ledgerBranch || actual !== ledgerBranch))) {
-      throw new Error(
-        `repo 分支与工单不符：${repoDir} 当前在 ${actual || "（读不到分支）"}，工单 ${issueKey} 期望 ${ledgerBranch || `fix/issue-${number}（或 fix/issue-${number}-<slug>）`}。`
-        + `先 foreman ws add --repo <工程名|owner/name> --issue ${issueKey} 复用/建对工作区，再把 ws add 返回的 worktree 路径传给 session open`,
-      )
+  // 关联 task（可选，2026-12-11 用户令：--task 不是必要条件）：给了就必须已存在
+  // （正交：先 foreman task new --memo "<Goal>"，session open 只做关联）；不给就是无主会话。
+  const taskName = String(req.task ?? "").trim()
+  if (taskName) {
+    if (typeof ctx.tasks?.get !== "function") {
+      throw new Error("task 账本不可用（ctx.tasks 缺失），无法关联 task")
+    }
+    if (!ctx.tasks.get(taskName)) {
+      throw new Error(`task 不存在：${taskName}。先 foreman task new ${taskName} --memo "<Goal>" 创建，再 session open --task ${taskName} 关联`)
     }
   }
+
   const { session } = ctx
   if (typeof session?.openNew !== "function") {
     throw Object.assign(new Error("会话适配器没有 openNew，起不了工作会话"), { code: "no-session-adapter" })
@@ -655,7 +640,7 @@ export async function openWorkSession(ctx, req = {}) {
 
   const taskPackage = fs.readFileSync(taskFile, "utf8").trim()
   if (!taskPackage) throw new Error(`任务包文件是空的：${taskFile}`)
-  const slug = issueKey ? issueKey.replace(/[^\w.-]+/g, "-") : String(Date.now())
+  const slug = taskName ? taskName.replace(/[^\w.-]+/g, "-") : String(Date.now())
   const pad = (n) => String(n).padStart(2, "0")
   const at = new Date()
   const stamp = `${pad(at.getHours())}${pad(at.getMinutes())}`
@@ -704,14 +689,23 @@ export async function openWorkSession(ctx, req = {}) {
   const saved = book.setWatch({
     target: convId,
     name,
-    issueKey: issueKey || null,
-    repo: issueKey ? issueKey.split("#")[0] : "",
-    number: issueKey ? Number(issueKey.split("#")[1]) : null,
+    issueKey: null,
+    repo: "",
+    number: null,
     notifyTo,
     parent: "",
     role,
   })
   if (ctx.state?.watchers) ctx.state.watchers.set(convId, { ...saved, source: "work" })
+  // 会话自动挂进关联的 task（agent 维度）
+  if (typeof ctx.tasks?.bind === "function") {
+    try {
+      const t = ctx.tasks.bind(taskName, { agent: name })
+      ctx.log?.("task " + taskName + " 已挂 agent：" + name + "（现 " + t.agents.length + " 个）")
+    } catch (e) {
+      ctx.log?.("task bind 失败（不影响会话）：" + (e?.message ?? e))
+    }
+  }
   ctx.log?.(`工作会话已开（${role}）：${name} → ${convId}（已挂 watch，收工结论 → ${notifyTo || "router"}）`)
-  return { ok: true, convId, name, role, promptFile, taskFile: taskFile, repo: repoDir, watch: saved }
+  return { ok: true, convId, name, role, promptFile, taskFile: taskFile, repo: repoDir, task: taskName, watch: saved }
 }

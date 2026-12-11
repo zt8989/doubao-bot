@@ -499,7 +499,7 @@ async function cmdTask(pos, flags) {
   const name = String(pos.shift() ?? "").trim()
   const rpc = (extra = {}, timeout = 60000) => callRaw(resolveTarget(cfg), { id: "cli", cmd: `task ${sub}`, name, ...extra }, timeout)
   if (sub === "new") {
-    if (!name) throw new Error("用法：foreman task new <名称> [--memo \"<目标>\"] [--issue <repo#N>[,...]] [--agent <会话名>]")
+    if (!name || !strFlag(flags.memo)) throw new Error('用法：foreman task new <名称> --memo "<Goal 一句话目标>" [--issue <repo#N>[,...]] [--agent <会话名>]（Goal 必填，工单可选）')
     const r = await rpc({ memo: strFlag(flags.memo) || "", issues: strFlag(flags.issue) || "", agents: strFlag(flags.agent) || "" })
     if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
     return out({ ok: true, ...r })
@@ -855,11 +855,13 @@ async function cmdSession(pos, flags) {
     if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
     return out(r)
   }
-  if (action !== "open") throw new Error("用法：foreman session open --role <岗位名> --issue <owner/repo>#<单号> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径> [--notify <结论回投会话>]\n       foreman session history <会话名|sess_会话id> [--max-chars <字数>]\n       foreman session archive <会话名|convId>")
+  if (action !== "open") throw new Error("用法：foreman session open --role <岗位名> [--task <已存在的task名称>] --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径> [--notify <结论回投会话>]\n       foreman session history <会话名|sess_会话id> [--max-chars <字数>]\n       foreman session archive <会话名|convId>")
+  // --task 可选（2026-12-11 用户令）：给了就必须已存在（正交：先 task new，session open 只做关联）。
+  const taskName = strFlag(flags.task)
   const r = await callRaw(await resolvePort(cfg), {
     id: "cli", cmd: "session open",
     role: strFlag(flags.role) || "coder",
-    issue: strFlag(flags.issue),
+    task: taskName,
     repo: strFlag(flags.repo),
     cwd: strFlag(flags.cwd),
     taskFile: strFlag(flags["task-file"]),

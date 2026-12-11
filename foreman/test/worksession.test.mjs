@@ -6,6 +6,8 @@ import os from "node:os"
 import path from "node:path"
 import { execSync } from "node:child_process"
 import { openWorkSession } from "../src/sessionflow.mjs"
+import { DatabaseSync } from "node:sqlite"
+import { TaskStore } from "../src/core/taskstore.mjs"
 import { handleRequest } from "../src/service.mjs"
 import { Book } from "../src/book.mjs"
 
@@ -23,6 +25,7 @@ function fixture({ branch = "fix/issue-18" } = {}) {
     cfg: { stateFile: path.join(dir, "state.json") },
     state: { watchers: new Map() },
     log: () => {},
+    tasks: new TaskStore(new DatabaseSync(":memory:")),
     session: {
       openNew: async (args) => {
         opened.push(args)
@@ -30,15 +33,17 @@ function fixture({ branch = "fix/issue-18" } = {}) {
       },
     },
   }
+  ctx.tasks.new("demo", { memo: "测试 Goal" })
   return { ctx, dir, repoDir, taskFile, opened }
 }
 
 test("openWorkSession：foreman 开会话，提示词装配岗位文件+任务包，自动挂 watch", async () => {
   const { ctx, repoDir, taskFile, opened } = fixture()
-  const r = await openWorkSession(ctx, { role: "coder", issue: "o/r#18", repo: repoDir, taskFile })
+  const r = await openWorkSession(ctx, { role: "coder", task: "demo", repo: repoDir, taskFile })
   assert.equal(r.ok, true)
   assert.equal(r.convId, "conv-work-1")
-  assert.match(r.name, /^foreman-coder-o-r-18-\d{4}$/)
+  assert.equal(r.task, "demo")
+  assert.match(r.name, /^foreman-coder-demo-\d{4}$/)
   assert.match(r.promptFile, /agents[\\/]coder\.md$/)
   // openNew：工作目录=worktree，noWait 后台跑
   assert.equal(opened.length, 1)
@@ -51,15 +56,13 @@ test("openWorkSession：foreman 开会话，提示词装配岗位文件+任务�
   const book = new Book(ctx.cfg.stateFile)
   const watch = Object.values(book.data.watch ?? {}).find((w) => w.target === "conv-work-1")
   assert.ok(watch, "watch 已落账本")
-  assert.equal(watch.issueKey, "o/r#18")
-  assert.equal(watch.repo, "o/r")
-  assert.equal(watch.number, 18)
-  assert.equal(ctx.state.watchers.get("conv-work-1").issueKey, "o/r#18")
+  assert.equal(watch.issueKey, null, "工单关联在 task 上，watch 不再挂单")
+  assert.equal(ctx.tasks.get("demo").agents.length, 1, "会话已自动挂进 task")
 })
 
 test("openWorkSession：reviewer 角色、自定义会话名", async () => {
   const { ctx, repoDir, taskFile, opened } = fixture()
-  const r = await openWorkSession(ctx, { role: "reviewer", repo: repoDir, taskFile, name: "foreman-审查-自定义" })
+  const r = await openWorkSession(ctx, { role: "reviewer", task: "demo", repo: repoDir, taskFile, name: "foreman-审查-自定义" })
   assert.match(r.promptFile, /agents[\\/]reviewer\.md$/)
   assert.equal(r.name, "foreman-审查-自定义")
   assert.equal(opened[0].name, "foreman-审查-自定义")
@@ -67,9 +70,9 @@ test("openWorkSession：reviewer 角色、自定义会话名", async () => {
 
 test("openWorkSession：researcher 角色，会话名前缀用提示词本名", async () => {
   const { ctx, repoDir, taskFile, opened } = fixture()
-  const r = await openWorkSession(ctx, { role: "researcher", issue: "o/r#18", repo: repoDir, taskFile })
+  const r = await openWorkSession(ctx, { role: "researcher", task: "demo", repo: repoDir, taskFile })
   assert.equal(r.ok, true)
-  assert.match(r.name, /^foreman-researcher-o-r-18-\d{4}$/)
+  assert.match(r.name, /^foreman-researcher-demo-\d{4}$/)
   assert.match(r.promptFile, /agents[\\/]researcher\.md$/)
   assert.match(opened[0].prompt, /researcher\.md/)
 })
@@ -78,9 +81,9 @@ test("openWorkSession：acceptance 验收角色，--cwd 指 sit 主仓目录", a
   const { ctx, dir, taskFile, opened } = fixture()
   const mainCheckout = path.join(dir, "main-checkout")
   fs.mkdirSync(mainCheckout)
-  const r = await openWorkSession(ctx, { role: "acceptance", cwd: mainCheckout, taskFile })
+  const r = await openWorkSession(ctx, { role: "acceptance", task: "demo", cwd: mainCheckout, taskFile })
   assert.equal(r.ok, true)
-  assert.match(r.name, /^foreman-acceptance-\d+-\d+$/)
+  assert.match(r.name, /^foreman-acceptance-demo-\d+$/)
   assert.match(r.promptFile, /agents[\\/]acceptance\.md$/)
   assert.equal(opened[0].repo, mainCheckout)
 })
@@ -89,9 +92,9 @@ test("openWorkSession：--cwd 普通目录开 reviewer（不要求 worktree，�
   const { ctx, dir, taskFile, opened } = fixture()
   const plainDir = path.join(dir, "plain-checkout")
   fs.mkdirSync(plainDir)
-  const r = await openWorkSession(ctx, { role: "reviewer", cwd: plainDir, taskFile })
+  const r = await openWorkSession(ctx, { role: "reviewer", task: "demo", cwd: plainDir, taskFile })
   assert.equal(r.ok, true)
-  assert.match(r.name, /^foreman-reviewer-\d+-\d+$/)
+  assert.match(r.name, /^foreman-reviewer-demo-\d+$/)
   assert.equal(opened[0].repo, plainDir, "会话工作目录 = --cwd")
   assert.equal(r.repo, plainDir)
 })
@@ -99,27 +102,28 @@ test("openWorkSession：--cwd 普通目录开 reviewer（不要求 worktree，�
 test("openWorkSession：--repo 与 --cwd 互斥；--cwd 缺目录同样报错", async () => {
   const { ctx, repoDir, taskFile, dir } = fixture()
   await assert.rejects(
-    () => openWorkSession(ctx, { role: "reviewer", repo: repoDir, cwd: dir, taskFile }),
+    () => openWorkSession(ctx, { role: "reviewer", task: "demo", repo: repoDir, cwd: dir, taskFile }),
     /--repo 与 --cwd 二选一/
   )
   await assert.rejects(
-    () => openWorkSession(ctx, { role: "reviewer", cwd: path.join(dir, "不存在"), taskFile }),
+    () => openWorkSession(ctx, { role: "reviewer", task: "demo", cwd: path.join(dir, "不存在"), taskFile }),
     /--repo\/--cwd 要是存在的目录/
   )
 })
 
 test("openWorkSession：参数校验（role/repo/task-file）", async () => {
   const { ctx, repoDir, taskFile } = fixture()
-  await assert.rejects(() => openWorkSession(ctx, { role: "boss", repo: repoDir, taskFile }), /岗位提示词缺失/)
+  await assert.rejects(() => openWorkSession(ctx, { role: "boss", task: "demo", repo: repoDir, taskFile }), /岗位提示词缺失/)
+  // --task 可选：缺省=无主会话；给了就必须已存在（正交：先 task new，session open 只关联）
+  await assert.rejects(() => openWorkSession(ctx, { role: "coder", task: "不存在", repo: repoDir, taskFile }), /task 不存在.*task new/)
   // 合并口径：master 前缀「--repo/--cwd 要是存在的目录」+ followups 的 ws add 指引
-  await assert.rejects(() => openWorkSession(ctx, { role: "coder", taskFile }), /--repo\/--cwd 要是存在的目录.*ws add/)
-  await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir }), /task-file 要是存在/)
-  await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile: path.join(repoDir, "不存在.md") }), /task-file 要是存在/)
-  await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile, issue: "没有单号" }), /owner\/repo#单号/)
+  await assert.rejects(() => openWorkSession(ctx, { role: "coder", task: "demo", taskFile }), /--repo\/--cwd 要是存在的目录.*ws add/)
+  await assert.rejects(() => openWorkSession(ctx, { role: "coder", task: "demo", repo: repoDir }), /task-file 要是存在/)
+  await assert.rejects(() => openWorkSession(ctx, { role: "coder", task: "demo", repo: repoDir, taskFile: path.join(repoDir, "不存在.md") }), /task-file 要是存在/)
   // 空任务包
   const empty = path.join(path.dirname(taskFile), "empty.md")
   fs.writeFileSync(empty, "  ")
-  await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile: empty }), /任务包文件是空的/)
+  await assert.rejects(() => openWorkSession(ctx, { role: "coder", task: "demo", repo: repoDir, taskFile: empty }), /任务包文件是空的/)
 })
 
 test("openWorkSession：acceptance 串行守卫——已有验收在跑拒开并报排队（#22 内建化）", async () => {
@@ -130,12 +134,12 @@ test("openWorkSession：acceptance 串行守卫——已有验收在跑拒开并
   new Book(ctx.cfg.stateFile).setWatch({ target: "conv-acc-1", name: "foreman-验收-acceptance-x", issueKey: null, repo: "", number: null, notifyTo: "", parent: "" })
   ctx.session.runningMap = async () => ({ "conv-acc-1": { running: true, title: "x", active: false } })
   await assert.rejects(
-    () => openWorkSession(ctx, { role: "acceptance", cwd: mainCheckout, taskFile }),
+    () => openWorkSession(ctx, { role: "acceptance", task: "demo", cwd: mainCheckout, taskFile }),
     /已有验收会话在跑/,
   )
   // 它收工（不再 running）后就能开下一个
   ctx.session.runningMap = async () => ({})
-  const r = await openWorkSession(ctx, { role: "acceptance", cwd: mainCheckout, taskFile })
+  const r = await openWorkSession(ctx, { role: "acceptance", task: "demo", cwd: mainCheckout, taskFile })
   assert.equal(r.ok, true)
 })
 
@@ -143,9 +147,9 @@ test("openWorkSession：外置岗位——~/.foreman/agents/<名称>.md 即岗�
   const { ctx, dir, taskFile, opened } = fixture()
   const mainCheckout = path.join(dir, "main-checkout")
   fs.mkdirSync(mainCheckout)
-  const r = await openWorkSession(ctx, { role: "deliver", cwd: mainCheckout, taskFile })
+  const r = await openWorkSession(ctx, { role: "deliver", task: "demo", cwd: mainCheckout, taskFile })
   assert.equal(r.ok, true)
-  assert.match(r.name, /^foreman-deliver-\d+-\d+$/)
+  assert.match(r.name, /^foreman-deliver-demo-\d+$/)
   assert.match(r.promptFile, /\.foreman[\\/]agents[\\/]deliver\.md$/)
   assert.match(opened[0].prompt, /agents[\\/]deliver\.md/)
   // watch 带角色，收工前置校验按未绑工单天然豁免
@@ -155,7 +159,7 @@ test("openWorkSession：外置岗位——~/.foreman/agents/<名称>.md 即岗�
 test("openWorkSession：未知岗位报错给出外置岗位指引", async () => {
   const { ctx, repoDir, taskFile } = fixture()
   await assert.rejects(
-    () => openWorkSession(ctx, { role: "no-such-role", repo: repoDir, taskFile }),
+    () => openWorkSession(ctx, { role: "no-such-role", task: "demo", repo: repoDir, taskFile }),
     /\.foreman[\\/]agents/,
   )
 })
@@ -184,7 +188,7 @@ test("session steer：显式续说清掉上一轮 idle，续说轮的收工才�
   const { ctx, dir, taskFile } = fixture()
   const mainCheckout = path.join(dir, "main-checkout")
   fs.mkdirSync(mainCheckout)
-  await openWorkSession(ctx, { role: "acceptance", cwd: mainCheckout, taskFile })
+  await openWorkSession(ctx, { role: "acceptance", task: "demo", cwd: mainCheckout, taskFile })
   const target = "conv-work-1"
   // 模拟上一轮已收工：投递完成落了 idle——watch 从此每轮跳过这条会话
   new Book(ctx.cfg.stateFile).markIdle(target)
@@ -244,28 +248,7 @@ test("openWorkSession：普通非仓库目录拒开，报错含 ws add 指引", 
   const plain = path.join(dir, "plain-dir")
   fs.mkdirSync(plain)
   await assert.rejects(
-    () => openWorkSession(ctx, { role: "coder", repo: plain, taskFile }),
+    () => openWorkSession(ctx, { role: "coder", task: "demo", repo: plain, taskFile }),
     /不是 git 仓库\/worktree.*foreman ws add/,
   )
-})
-
-test("openWorkSession：分支与工单不符拒开；账本记录的分支也算对应", async () => {
-  const { ctx, dir, repoDir, taskFile } = fixture({ branch: "master" })
-  await assert.rejects(
-    () => openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile, issue: "o/r#18" }),
-    /分支与工单不符.*master.*fix\/issue-18.*foreman ws add/,
-  )
-  // 账本里这条单的工作区记录了 master 分支：记录值就是权威期望，放行
-  const book = new Book(ctx.cfg.stateFile)
-  book.setIssue("o/r#18", { state: "working", workspaces: [{ repo: "o/r", branch: "master", worktree: repoDir }] })
-  const r = await openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile, issue: "o/r#18" })
-  assert.equal(r.ok, true)
-  assert.equal(r.watch.role, "coder")
-})
-
-test("openWorkSession：合法路径行为不变（git worktree + fix/issue-N 分支直接放行）", async () => {
-  const { ctx, repoDir, taskFile, opened } = fixture({ branch: "fix/issue-653-slug" })
-  const r = await openWorkSession(ctx, { role: "coder", repo: repoDir, taskFile, issue: "o/r#653" })
-  assert.equal(r.ok, true)
-  assert.equal(opened[0].repo, repoDir)
 })

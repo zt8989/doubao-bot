@@ -41,9 +41,10 @@ test("TaskStore：增改查与持久化（含 memo 重启不失效语义）", ()
 
 test("TaskStore：重复名拒绝、缺名拒绝、bind/unbind 去重", () => {
   const store = new TaskStore(db())
-  store.new("t1")
-  assert.throws(() => store.new("t1"), /已存在/)
+  store.new("t1", { memo: "g1" })
+  assert.throws(() => store.new("t1", { memo: "g" }), /已存在/)
   assert.throws(() => store.new(""), /名称不能为空/)
+  assert.throws(() => store.new("t2"), /必须携带 Goal/, "Goal 必填")
   assert.throws(() => store.get("不存在") ?? store.close("不存在"), /没有这个 task/)
   store.bind("t1", { agent: "a1" })
   store.bind("t1", { agent: "a1" })
@@ -54,7 +55,7 @@ test("TaskStore：重复名拒绝、缺名拒绝、bind/unbind 去重", () => {
 
 test("task close RPC：串联 archive 全部 agent + closeIssue 全部工单，单条失败不中断，task 落 closed", async () => {
   const store = new TaskStore(db())
-  store.new("batch-a", { issues: ["demo/x#1", "demo/x#2", "bad-format", "demo/x#3"] })
+  store.new("batch-a", { memo: "收摊验证", issues: ["demo/x#1", "demo/x#2", "bad-format", "demo/x#3"] })
   store.bind("batch-a", { agent: "coder-1" })
   store.bind("batch-a", { agent: "coder-2" })
   store.bind("batch-a", { agent: "reviewer-1" })
