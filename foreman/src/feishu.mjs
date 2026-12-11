@@ -46,6 +46,56 @@ export class MessageDedup {
   }
 }
 
+// 富文本（post）转 Markdown：content 是段落数组，段落内是 {tag,…} 片段数组。
+// - text 片段带 style 数组（bold/italic/strikethrough）→ 对应 markdown 修饰符（underline 无
+//   markdown 等价物，保留原文）；a → [text](href)；at → @user_name；code_block → 围栏代码块；
+//   img/media/emotion → 占位（post 内嵌图请改用图片消息发，router 才能读到文件）。
+// 2026-12-11 实证：带「1. 」编号/样式的消息会被飞书自动升级成 post 发送，之前直接拒收。
+// 与回复链路同口径：agent 回复用 foreman send --markdown，修饰符原样透传。
+const POST_STYLE_MARKERS = [
+  ["strikethrough", "~~"],
+  ["bold", "**"],
+  ["italic", "*"],
+]
+
+function postSegmentToMarkdown(seg = {}) {
+  const tag = String(seg?.tag ?? "")
+  if (tag === "text") {
+    let body = String(seg?.text ?? "")
+    for (const [style, marker] of POST_STYLE_MARKERS) {
+      if ((Array.isArray(seg?.style) ? seg.style : []).includes(style) && body.trim()) {
+        body = `${marker}${body}${marker}`
+      }
+    }
+    return body
+  }
+  if (tag === "a") {
+    const label = String(seg?.text ?? "").trim() || String(seg?.href ?? "")
+    const href = String(seg?.href ?? "").trim()
+    return href && label !== href ? `[${label}](${href})` : label || href
+  }
+  if (tag === "at") {
+    return String(seg?.text ?? "").trim() || `@${String(seg?.user_name ?? seg?.user_id ?? "").trim()}`
+  }
+  if (tag === "code_block") {
+    const lang = String(seg?.language ?? "").trim()
+    return `\`\`\`${lang}\n${String(seg?.text ?? "")}\n\`\`\``
+  }
+  if (tag === "img") return "[图片]"
+  if (tag === "emotion") return `[${String(seg?.emoji_type ?? "表情")}]`
+  return "" // media/file 等暂不表达
+}
+
+export function postToMarkdown(postContent) {
+  const blocks = Array.isArray(postContent?.content) ? postContent.content : (Array.isArray(postContent?.content_v2) ? postContent.content_v2 : [])
+  const paras = blocks
+    .map((line) => (Array.isArray(line) ? line : []))
+    .map((segs) => segs.map(postSegmentToMarkdown).join("").trim())
+    .filter(Boolean)
+  const title = String(postContent?.title ?? "").trim()
+  return [title, paras.join("\n")].filter(Boolean).join("\n")
+}
+
 // 入站分类（纯函数，供 Gateway 与测试共用）：按私聊白名单 + 群分级决定收不收。
 // event 是 im.message.receive_v1 事件体：{ sender: { sender_id }, message: { chat_type, chat_id, message_id, message_type, mentions, body } }。
 // identity 是机器人自己的标识：{ botName?, botOpenId? }，低优群靠它认 @机器人。
@@ -60,8 +110,8 @@ export function classifyInbound(feishuCfg, event, identity = {}) {
   const deny = (reason) => ({ accept: false, reason, messageId })
 
   // 文本读正文；图片只取 image_key（字节在投递前由 Gateway 拉下来落盘，worker 连同路径交给 router）。
-  // 其余类型（文件/富文本/音视频）暂不收。content 位置两套形状：webhook 是 message.body.content；
-  // WS 长连接解包后直接是 message.content。
+  // post（富文本）拍平成纯文本。其余类型（文件/音视频）暂不收。content 位置两套形状：webhook 是
+  // message.body.content；WS 长连接解包后直接是 message.content。
   const messageType = String(message.message_type ?? "")
   let text = ""
   let imageKey = ""
@@ -76,6 +126,16 @@ export function classifyInbound(feishuCfg, event, identity = {}) {
       if (m?.key) text = text.split(String(m.key)).join(`@${String(m?.name ?? "").trim()}`)
     }
     text = text.trim()
+  } else if (messageType === "post") {
+    try {
+      text = postToMarkdown(JSON.parse(message.content ?? message.body?.content ?? "{}")).trim()
+    } catch {
+      text = ""
+    }
+    // 富文本里的 @占位符同样是 mention 名字替换（at 片段已转成 @名字，通常无需替换，兜底再做一遍）。
+    for (const m of mentions) {
+      if (m?.key) text = text.split(String(m.key)).join(`@${String(m?.name ?? "").trim()}`)
+    }
   } else if (messageType === "image") {
     try {
       imageKey = String(JSON.parse(message.content ?? message.body?.content ?? "{}").image_key ?? "").trim()
@@ -85,10 +145,10 @@ export function classifyInbound(feishuCfg, event, identity = {}) {
   }
 
   if (!messageId) return deny("缺 message_id")
-  if (messageType !== "text" && messageType !== "image") {
-    return deny(`暂只收文本或图片消息（收到 ${messageType || "未知类型"}）`)
+  if (messageType !== "text" && messageType !== "image" && messageType !== "post") {
+    return deny(`暂只收文本、图片或富文本消息（收到 ${messageType || "未知类型"}）`)
   }
-  if (messageType === "text" && !text) return deny("文本消息没有正文")
+  if ((messageType === "text" || messageType === "post") && !text) return deny(messageType === "post" ? "富文本消息没有正文" : "文本消息没有正文")
   if (messageType === "image" && !imageKey) return deny("图片消息缺 image_key")
 
   // 机器人自己外发的消息会从 WS 原样回声进来（agent 直发配方后 p2p 回声全过白名单）：

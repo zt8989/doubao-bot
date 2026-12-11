@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { classifyInbound, MessageDedup, FeishuGateway, botOpenIdFromInfo } from "../src/feishu.mjs"
+import { classifyInbound, MessageDedup, FeishuGateway, botOpenIdFromInfo, postToMarkdown } from "../src/feishu.mjs"
 import { loadConfig, normalizeFeishuSection } from "../src/config.mjs"
 import { startServer } from "../src/service.mjs"
 
@@ -439,11 +439,87 @@ test("classifyInbound：图片消息放行并带 image_key；缺 key、机器人
   assert.equal(denied.accept, false)
   assert.match(denied.reason, /回声/)
 
-  // 其它类型（文件）仍旧拒收，文案改为文本或图片
+  // 其它类型（文件）仍旧拒收，文案改为文本、图片或富文本
   const file = evt({ chat_type: "p2p", chat_id: "oc_dm", message_type: "file", content: "{}" })
   const fileVerdict = classifyInbound(cfg, file)
   assert.equal(fileVerdict.accept, false)
-  assert.match(fileVerdict.reason, /文本或图片/)
+  assert.match(fileVerdict.reason, /文本、图片或富文本/)
+})
+
+// ---- 富文本（post）入站：带编号/样式的消息会被飞书自动升级成 post，拍平成纯文本收下 ----
+
+test("classifyInbound：post 富文本拍平收下（2026-12-11 真机 dump：编号列表被飞书转 post）", () => {
+  const cfg = feishuCfg()
+  // 真机 dump 原样：编号列表 → content 数组两个 text 片段，content 与 content_v2 同形
+  const content = JSON.stringify({
+    title: "",
+    content: [[
+      { tag: "text", text: "1. ", style: [] },
+      { tag: "text", text: "允许s3 2. openai接口不做物化 制作在线解析", style: [] },
+    ]],
+    content_v2: [[
+      { tag: "text", text: "1. ", style: [] },
+      { tag: "text", text: "允许s3 2. openai接口不做物化 制作在线解析", style: [] },
+    ]],
+  })
+  const ok = classifyInbound(cfg, evt({ chat_type: "p2p", chat_id: "oc_dm", message_type: "post", content }))
+  assert.equal(ok.accept, true)
+  assert.equal(ok.text, "1. 允许s3 2. openai接口不做物化 制作在线解析")
+})
+
+test("classifyInbound：post 富文本转 markdown 收下（2026-12-11 真机 dump：编号列表被飞书转 post）", () => {
+  const cfg = feishuCfg()
+  // 真机 dump 原样：编号列表 → content 数组两个 text 片段（无样式），content 与 content_v2 同形
+  const content = JSON.stringify({
+    title: "",
+    content: [[
+      { tag: "text", text: "1. ", style: [] },
+      { tag: "text", text: "允许s3 2. openai接口不做物化 制作在线解析", style: [] },
+    ]],
+    content_v2: [[
+      { tag: "text", text: "1. ", style: [] },
+      { tag: "text", text: "允许s3 2. openai接口不做物化 制作在线解析", style: [] },
+    ]],
+  })
+  const ok = classifyInbound(cfg, evt({ chat_type: "p2p", chat_id: "oc_dm", message_type: "post", content }))
+  assert.equal(ok.accept, true)
+  assert.equal(ok.text, "1. 允许s3 2. openai接口不做物化 制作在线解析")
+})
+
+test("postToMarkdown：样式→修饰符、链接、@、代码块、img 占位、多段落与 title", () => {
+  assert.equal(
+    postToMarkdown({
+      title: "标题",
+      content: [
+        [{ tag: "text", text: "第一段" }],
+        [{ tag: "text", text: "第二段" }],
+      ],
+    }),
+    "标题\n第一段\n第二段",
+  )
+  assert.equal(postToMarkdown({ content_v2: [[{ tag: "text", text: "v2 正文" }]] }), "v2 正文")
+  // 样式：加粗 / 斜体 / 删除线（underline 无 markdown 等价物，保留原文）
+  assert.equal(postToMarkdown({ content: [[{ tag: "text", text: "重点", style: ["bold"] }]] }), "**重点**")
+  assert.equal(postToMarkdown({ content: [[{ tag: "text", text: "斜体", style: ["italic"] }]] }), "*斜体*")
+  assert.equal(postToMarkdown({ content: [[{ tag: "text", text: "废弃", style: ["strikethrough"] }]] }), "~~废弃~~")
+  assert.equal(postToMarkdown({ content: [[{ tag: "text", text: "下划", style: ["underline"] }]] }), "下划")
+  // 链接与 @
+  assert.equal(postToMarkdown({ content: [[{ tag: "a", text: "文档", href: "https://x.y" }]] }), "[文档](https://x.y)")
+  assert.equal(postToMarkdown({ content: [[{ tag: "a", href: "https://x.y" }]] }), "https://x.y")
+  assert.equal(postToMarkdown({ content: [[{ tag: "at", user_name: "张三" }]] }), "@张三")
+  // 代码块与占位
+  assert.equal(postToMarkdown({ content: [[{ tag: "code_block", language: "js", text: "let a = 1" }]] }), "```js\nlet a = 1\n```")
+  assert.equal(postToMarkdown({ content: [[{ tag: "text", text: "前" }, { tag: "img", image_key: "img_x" }, { tag: "text", text: "后" }]] }), "前[图片]后")
+  assert.equal(postToMarkdown({ content: [[{ tag: "emotion", emoji_type: "SMILE" }]] }), "[SMILE]")
+  // 空兜底
+  assert.equal(postToMarkdown({}), "")
+  assert.equal(postToMarkdown(null), "")
+})
+
+test("classifyInbound：post 空正文拒收（文案明确是富文本）", () => {
+  const no = classifyInbound(feishuCfg(), evt({ chat_type: "p2p", chat_id: "oc_dm", message_type: "post", content: JSON.stringify({ title: "", content: [[]] }) }))
+  assert.equal(no.accept, false)
+  assert.match(no.reason, /富文本消息没有正文/)
 })
 
 test("FeishuGateway.onMessage：图片下载落盘并入箱（payload.imagePath），失败不入箱", async () => {
