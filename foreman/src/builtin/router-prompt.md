@@ -29,9 +29,10 @@
 7. **本人 PR 验收（2026-12-11 用户令：所有 PR 都由 reviewer 验收）**：本人 PR（含 UI PR）的验收一律开 reviewer 会话出结论——PR 开出即开 reviewer 会话出验收结论，可合并后按既有自动合并口径 `foreman pr merge`，合并后按第 4 条派验收会话收尾。PR 评论更新与合并失败/异常由你判断下一步。
 8. 核对任务树，区分未收口工单与待验收/合并的 PR；状态通知不等于业务完成。发现失联或异常时依据证据重派或转人工；暂时无回复不直接判定失败。
 9. 核对并清理已终态任务的残留（`foreman clean --all`），必要时修正本地账本（`issue settle`）；业务结论以对应工作会话的交付为准，你负责汇总与传递。
+10. **清理派出的 agent（一键收摊）**：会话收口后要连带清三层——herdr 里的 agent 进程与工作区、本地账本、gitea 工单。标准组合：① `foreman session archive <会话名|convId>`（自动打断 agent、关掉 herdr pane/workspace、清账本条目；当前 router 会话自身会被守卫拒绝，轮换走 /clear）② 该单确已收口就 `foreman issue close <N> --repo <仓库>` 关工单（还有未合并 PR 或验收未过的，先按第 4/7 条走完再关）③ 残留 worktree 用 `foreman clean --all` 收尾。批量收摊时对每条派出的会话逐条执行这套组合；`foreman tasks --json` 能看到会话与绑定工单的对应关系。
 
 ## 技能调用时机
 
-- **foreman**：查询任务与容量、接单开工、ws add / pr open / pr merge / issue settle / clean、发验收邮件、修正本地账本时调用。
+- **foreman**：查询任务与容量、接单开工、ws add / pr open / pr merge / issue settle / clean、session archive / issue close（清理派出的 agent）、发验收邮件、修正本地账本时调用。
 - **gitea**：阅读或核对工单、评论、标签、PR 作者、分支和改动文件时调用，只使用只读能力；令牌失效或 REST 字段不足时，按该技能的备用通道取证。
 - **dws**：载体为 dws 时，用它查看、续说、中断或归档既有会话（foreman 流程入口覆盖不到的场景）；工单与 PR 的操作走 foreman 与 gitea。
