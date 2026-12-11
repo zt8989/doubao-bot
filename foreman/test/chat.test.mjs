@@ -46,10 +46,10 @@ function fixture() {
 test("noticeOf：飞书来源附来源说明与建议回复命令，控制台消息不带尾巴", () => {
   const feishu = noticeOf({ text: "帮我查一下", payload: { source: "feishu", chatType: "p2p", chatId: "oc_dm", senderId: "ou_boss" } })
   assert.match(feishu, /^【Chat UI 用户消息】\n帮我查一下/)
-  assert.match(feishu, /本条来自飞书私聊，chatId=oc_dm/)
+  assert.match(feishu, /来自飞书私聊/)
   assert.match(feishu, /foreman send --type feishu --chat-id oc_dm --markdown/)
   const group = noticeOf({ text: "群里问的", payload: { source: "feishu", chatType: "group", chatId: "oc_high" } })
-  assert.match(group, /本条来自飞书群聊，chatId=oc_high/)
+  assert.match(group, /来自飞书群聊/)
   // 控制台消息与缺 chatId 的来源：只有标记头，不带尾巴（回复留在控制台）
   const consoleMsg = noticeOf({ text: "控制台问的", payload: { source: "chat-ui", clientId: "c1" } })
 
@@ -58,7 +58,7 @@ test("noticeOf：飞书来源附来源说明与建议回复命令，控制台消
     text: "[图片] 图片已保存到：/tmp/feishu-images/om_img1.png",
     payload: { source: "feishu", chatType: "p2p", chatId: "oc_dm", senderId: "ou_boss", messageType: "image", imagePath: "/tmp/feishu-images/om_img1.png" },
   })
-  assert.match(image, /Read 工具打开图片/)
+  assert.match(image, /先 Read 看图再答/)
   assert.match(image, /\/tmp\/feishu-images\/om_img1\.png/)
   assert.match(image, /foreman send --type feishu/)
   assert.equal(consoleMsg, "【Chat UI 用户消息】\n控制台问的")

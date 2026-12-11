@@ -340,15 +340,15 @@ test("applyWeChat：保存写回 config.json + 通道热启停；/api/wechat GET
 
 test("noticeOf：微信来源附配方；outboundPayload 校验 wechat 渠道", () => {
   const wechat = noticeOf({ text: "微信问的", payload: { source: "wechat", chatType: "p2p", chatId: "wxid_boss", senderId: "wxid_boss" } })
-  assert.match(wechat, /本条来自微信私聊，chatId=wxid_boss/)
+  assert.match(wechat, /来自微信私聊/)
   assert.match(wechat, /foreman send --type wechat --chat-id wxid_boss --markdown/)
-  assert.match(wechat, /24h/)
+  assert.doesNotMatch(wechat, /24h/, "指导性文字已精简")
   // 图片：带 Read 提示
   const image = noticeOf({
     text: "[图片] 图片已保存到：/tmp/wechat-images/1.png",
     payload: { source: "wechat", chatType: "p2p", chatId: "wxid_boss", messageType: "image", imagePath: "/tmp/wechat-images/1.png" },
   })
-  assert.match(image, /Read 工具打开图片/)
+  assert.match(image, /先 Read 看图再答/)
   // 控制台来源不带尾巴
   assert.equal(noticeOf({ text: "控制台问的", payload: { source: "chat-ui" } }), "【Chat UI 用户消息】\n控制台问的")
 
