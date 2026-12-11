@@ -39,7 +39,6 @@ const HELP = `foreman — 接单编排 + 常驻服务
   foreman issue settle <N> --repo R --note <完成依据>   仅本地完成，不关远端、不清工作区
   foreman pr list [-c] [--no-service]
   foreman pr poll [-c] [--no-service]
-  foreman pr ui-assign <N> --repo R        本人 UI PR 轮询指派测试验收人
   foreman pr assign <N> --repo R           路由智能体分配一条他人 PR 给合并助手
   foreman pr open --repo R --base <基线> --head <分支> --title <标题> [--body <正文>] [--issue <单号>] [--issue-repo <工单所在仓库>] [--ui]
   foreman pr merge <N> --repo R [--issue <单号>] [--style merge|rebase|squash] [--approved-by <人>] [--ui]   # 只合并不动工作区
@@ -96,7 +95,6 @@ const HELP = `foreman — 接单编排 + 常驻服务
   watch list/rm/poll   看登记 / 删一条 / 立刻跑一轮（取证排障用）
   pr list     看 PR 监听账本（哪些 PR 见过/已通知）
   pr poll     立刻扫一轮 PR，把他人候选与本人 UI 候选写入路由智能体 Inbox
-  pr ui-assign <N> --repo R  本人 UI PR 轮询指派给周晓亮/张振豪（只指派，不合）
   pr assign <N> --repo R   路由智能体核对候选后，显式创建这条 PR 的合并助手
   deliver     旧投递模型保留；当前任务状态统一经 task.update Inbox，由 Worker queue 给所属编排。
   pr open     建 PR（唯一入口：agent 也走它，账本/控制台才记得到）
@@ -336,21 +334,13 @@ async function cmdWatch(pos, flags) {
 async function cmdPr(pos, flags) {
   const cfg = loadConfig(flags.config)
   const sub = pos.shift()
-  if (!sub) throw new Error("用法：foreman pr list|poll|ui-assign|assign|open|merge")
+  if (!sub) throw new Error("用法：foreman pr list|poll|assign|open|merge")
   if (sub === "list") {
     const r = await callRaw(resolveTarget(cfg), { id: "cli", cmd: "pr list" }, 3000)
     return out({ ok: true, ...r })
   }
   if (sub === "poll") {
     const r = await callRaw(resolveTarget(cfg), { id: "cli", cmd: "pr poll" }, 300000)
-    return out({ ok: true, ...r })
-  }
-  if (sub === "ui-assign") {
-    const number = Number(pos.shift())
-    const repo = strFlag(flags.repo)
-    if (!number || !repo) throw new Error("用法：foreman pr ui-assign <N> --repo R")
-    const r = await callRaw(resolveTarget(cfg), { id: "cli", cmd: "pr ui-assign", repo, number }, 300000)
-    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
     return out({ ok: true, ...r })
   }
   if (sub === "assign") {
@@ -400,7 +390,7 @@ async function cmdPr(pos, flags) {
     if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
     return out({ ok: true, ...r })
   }
-  throw new Error(`未知 pr 子命令：${sub}（list|poll|ui-assign|assign|open|merge）`)
+  throw new Error(`未知 pr 子命令：${sub}（list|poll|assign|open|merge）`)
 }
 
 // ws：一工程一工作区。执行会话跑到一半发现还要改别的工程，用它现开一个工作区（幂等）。

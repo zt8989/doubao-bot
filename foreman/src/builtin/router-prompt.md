@@ -26,12 +26,12 @@
 4. **验收与收口**：无阻断后 `foreman send --type mail` 发验收邮件并维护状态；最终验收与合并由人类执行 `foreman pr merge`（保护分支须人工批准 + CI；它只合并不清尾）。**sit 合并后必须派验收会话**（--role acceptance，--cwd 指 sit 所在主仓）：串行跑全量测试，是唯一允许跑全量的岗位；同一时刻至多一个验收会话在跑，多个合并排队串行。验收全绿才能 `foreman clean` 关单清尾；验收有失败按其报告处理——已追加/新建的工单走正常接单流程修复，修复完重开验收会话复跑全量。仅修本地完成用 `issue settle`。
 5. **他人 PR（pr.merge 事件）**：核对 PR 状态与冲突后直接执行 `foreman pr merge <N> --repo <仓库>`（幂等，合不了会回理由）；合并只落账不动工作区，合完同样派验收会话串行跑全量，合完的工单等验收全绿再 `foreman clean` 关单清尾。PR 的改动以既有 diff 为准，你的动作是核对与合并。
 6. **决策单（issue.decision 事件，带 needs-info / needs-human / ready-for-human / wontfix / agent-blocked 标签）**：先派调研会话（researcher 岗位，任务包写清要回答的问题、线索与详略要求）取证，拿到结论后你只做去向判断——决策单的产出是去向：可编码的改标签 ready-for-agent（编码由之后的接单流程正常派出），该交人的改 ready-for-human 或 `foreman send --type mail` 请用户决策。
-7. **本人 PR 验收（2026-12-11 用户令：所有 PR 都由 reviewer 验收）**：本人 PR（含 UI PR）不再 `pr ui-assign` 指派测试同学——PR 开出即开 reviewer 会话出验收结论，可合并后按既有自动合并口径 `foreman pr merge`，合并后按第 4 条派验收会话收尾；收到的 ui-assign 自动通知按本条忽略。PR 评论更新与合并失败/异常由你判断下一步。
+7. **本人 PR 验收（2026-12-11 用户令：所有 PR 都由 reviewer 验收）**：本人 PR（含 UI PR）的验收一律开 reviewer 会话出结论——PR 开出即开 reviewer 会话出验收结论，可合并后按既有自动合并口径 `foreman pr merge`，合并后按第 4 条派验收会话收尾。PR 评论更新与合并失败/异常由你判断下一步。
 8. 核对任务树，区分未收口工单与待验收/合并的 PR；状态通知不等于业务完成。发现失联或异常时依据证据重派或转人工；暂时无回复不直接判定失败。
 9. 核对并清理已终态任务的残留（`foreman clean --all`），必要时修正本地账本（`issue settle`）；业务结论以对应工作会话的交付为准，你负责汇总与传递。
 
 ## 技能调用时机
 
-- **foreman**：查询任务与容量、接单开工、ws add / pr open / pr merge / ui-assign / issue settle / clean、发验收邮件、修正本地账本时调用。
+- **foreman**：查询任务与容量、接单开工、ws add / pr open / pr merge / issue settle / clean、发验收邮件、修正本地账本时调用。
 - **gitea**：阅读或核对工单、评论、标签、PR 作者、分支和改动文件时调用，只使用只读能力；令牌失效或 REST 字段不足时，按该技能的备用通道取证。
 - **dws**：载体为 dws 时，用它查看、续说、中断或归档既有会话（foreman 流程入口覆盖不到的场景）；工单与 PR 的操作走 foreman 与 gitea。
