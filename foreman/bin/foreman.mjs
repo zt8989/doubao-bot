@@ -52,6 +52,11 @@ const HELP = `foreman — 接单编排 + 常驻服务
   foreman send --type lark (--chat-id <oc_...>|--user-id <ou_...>) (--text <正文>|--markdown <正文>)
   foreman send --type feishu --chat-id <oc_...> (--text <正文>|--markdown <正文>) [--dedupe-key <键>]
   foreman send --type wechat --chat-id <微信发送者id> (--text <正文>|--markdown <正文>) [--dedupe-key <键>]
+  foreman task new <名称> [--memo "<一句话目标>"] [--issue <repo#N>[,repo#M...]] [--agent <会话名>]
+  foreman task bind|unbind <名称> --agent <会话名> [--issue <repo#N>]
+  foreman task memo <名称> --text "<备忘>"
+  foreman task close <名称>              # 一键收摊：串联关闭全部绑定 agent（进程+工作区）与工单
+  foreman task list|show [名称] [--state open|closed]
   foreman outbox list [--limit <N>] [--status <状态>] [--channel mail|lark]
   foreman outbox run                       手动让 Dispatcher 消费一轮（排障用）
   foreman mail request <owner/repo>#<N> [--url <PR链接>] [--issue <owner/repo>#<N> --title <标题>]
@@ -487,6 +492,49 @@ async function cmdPickup(pos, flags) {
   const r = await callRaw(resolveTarget(cfg), { id: "cli", cmd: "pickup" }, 900000)
   if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
   return out({ ok: true, ...r })
+}
+
+// foreman task：显式 task 账本（db）。一个 task 串多个 agent 会话与多张工单；
+// task close 一键收摊：串联关闭全部绑定 agent（进程级：打断+关 workspace+清账本）与工单。
+async function cmdTask(pos, flags) {
+  const cfg = loadConfig(flags.config)
+  const sub = pos.shift()
+  const name = String(pos.shift() ?? "").trim()
+  const rpc = (extra = {}, timeout = 60000) => callRaw(resolveTarget(cfg), { id: "cli", cmd: `task ${sub}`, name, ...extra }, timeout)
+  if (sub === "new") {
+    if (!name) throw new Error("用法：foreman task new <名称> [--memo \"<目标>\"] [--issue <repo#N>[,...]] [--agent <会话名>]")
+    const r = await rpc({ memo: strFlag(flags.memo) || "", issues: strFlag(flags.issue) || "", agents: strFlag(flags.agent) || "" })
+    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
+    return out({ ok: true, ...r })
+  }
+  if (sub === "memo") {
+    if (!name || !strFlag(flags.text)) throw new Error("用法：foreman task memo <名称> --text \"<备忘>\"")
+    const r = await rpc({ memo: strFlag(flags.text) })
+    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
+    return out({ ok: true, ...r })
+  }
+  if (sub === "bind" || sub === "unbind") {
+    if (!name || (!strFlag(flags.agent) && !strFlag(flags.issue))) throw new Error(`用法：foreman task ${sub} <名称> --agent <会话名> [--issue <repo#N>]`)
+    const r = await rpc({ agent: strFlag(flags.agent) || "", issue: strFlag(flags.issue) || "" })
+    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
+    return out({ ok: true, ...r })
+  }
+  if (sub === "list") {
+    const r = await callRaw(resolveTarget(cfg), { id: "cli", cmd: "task list", state: strFlag(flags.state) || "" }, 15000)
+    return out({ ok: true, ...r })
+  }
+  if (sub === "show") {
+    const r = await rpc({})
+    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
+    return out({ ok: true, ...r })
+  }
+  if (sub === "close") {
+    if (!name) throw new Error("用法：foreman task close <名称>")
+    const r = await rpc({}, 300000)
+    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
+    return out({ ok: true, ...r })
+  }
+  throw new Error("用法：foreman task new|memo|bind|unbind|list|show|close …")
 }
 
 // service restart：重启常驻服务。--safe 是安全重启（工单 #15）：tasks --json 无
@@ -1059,6 +1107,8 @@ async function main() {
       return cmdSteer(pos, flags)
     case "hand":
       return cmdHand(pos, flags)
+    case "task":
+      return cmdTask(pos, flags)
     case "build":
       return cmdBuild(pos, flags)
     case "route":

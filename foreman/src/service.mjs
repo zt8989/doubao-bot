@@ -39,6 +39,7 @@ import { listPulls, viewPr, mergePr, closeIssue, createPr, commentIssue, viewIss
 import { ConsoleStore } from "./console.mjs"
 import { InboxStore, AgentWorker, ScheduleRunner } from "./core/inbox.mjs"
 import { OutboxStore, OutboxDispatcher } from "./core/outbox.mjs"
+import { TaskStore } from "./core/taskstore.mjs"
 import { enqueueOutbound } from "./outbound.mjs"
 import { LarkDriver } from "./lark.mjs"
 import { listSchedules, applySchedules, createAgentSchedule, firstRunAt, customAgentSchedules, hydrateSchedules, scheduleDefinitions, saveScheduleSettings, ensureScheduleFiles, applyScheduleFileOverrides } from "./core/schedules.mjs"
@@ -1275,6 +1276,9 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, gi
   // Outbox 与 Inbox 同库不同表：业务只写外发意图，单 Dispatcher 串行调用 mail/lark adapter。
   const outbox = new OutboxStore(consoleStore.db)
   ctx.outbox = outbox
+  // 显式 task 账本：动态数据走 db（与 inbox/outbox 同库），memo/绑定关系重启不失效。
+  const tasks = new TaskStore(consoleStore.db)
+  ctx.tasks = tasks
   const larkDriver = new LarkDriver({ bin: cfg.lark?.bin ?? "lark-cli", as: cfg.lark?.as ?? "user" })
   const dispatcher = new OutboxDispatcher({
     store: outbox,
@@ -2922,6 +2926,80 @@ export async function handleRequest(ctx, req) {  const id = req?.id
     } catch (e) {
       return fail(e.code || "session-archive-failed", e.message)
     }
+  }
+
+  // 显式 task 账本（2026-12-11）：一个 task 串多个 agent 会话与多张工单，memo 落账防重启失效。
+  // task close 串联收摊：逐个 session archive（进程级：打断 agent + 关 herdr workspace + 清账本）、
+  // 逐个 gitea closeIssue 关工单；单条失败不中断其余，结果逐项回报。
+  if (cmd === "task new") {
+    const name = String(req.name ?? "").trim()
+    try {
+      const t = ctx.tasks.new(name, { memo: String(req.memo ?? ""), issues: req.issues ?? [], agents: req.agents ?? [] })
+      ctx.log?.(`task 已建：${name}（agent ${t.agents.length} · 工单 ${t.issues.length}）`)
+      return ok({ task: t })
+    } catch (e) {
+      return fail("task-new-failed", e.message)
+    }
+  }
+
+  if (cmd === "task memo") {
+    try {
+      const t = ctx.tasks.memo(String(req.name ?? "").trim(), String(req.memo ?? req.text ?? ""))
+      return ok({ task: t })
+    } catch (e) {
+      return fail("task-not-found", e.message)
+    }
+  }
+
+  if (cmd === "task bind" || cmd === "task unbind") {
+    const unbind = cmd === "task unbind"
+    try {
+      const t = unbind
+        ? ctx.tasks.unbind(String(req.name ?? "").trim(), { agent: String(req.agent ?? "").trim(), issue: String(req.issue ?? "").trim() })
+        : ctx.tasks.bind(String(req.name ?? "").trim(), { agent: String(req.agent ?? "").trim(), issue: String(req.issue ?? "").trim() })
+      ctx.log?.(`task ${unbind ? "unbind" : "bind"} ${req.name}：agent=${req.agent || "-"} issue=${req.issue || "-"}（现 ${t.agents.length} agent / ${t.issues.length} 工单）`)
+      return ok({ task: t })
+    } catch (e) {
+      return fail("task-not-found", e.message)
+    }
+  }
+
+  if (cmd === "task list") {
+    const tasks = ctx.tasks.list({ state: String(req.state ?? "").trim() })
+    return ok({ tasks, open: tasks.filter((t) => t.state === "open").length })
+  }
+
+  if (cmd === "task close") {
+    const name = String(req.name ?? "").trim()
+    const t = ctx.tasks.get(name)
+    if (!t) return fail("task-not-found", `没有这个 task：${name}`)
+    const results = { task: name, archived: [], archiveFailed: [], closed: [], closeFailed: [] }
+    for (const agent of t.agents) {
+      try {
+        if (typeof ctx.session?.archive !== "function") throw new Error("载体不支持 archive")
+        await ctx.session.archive(agent)
+        results.archived.push(agent)
+      } catch (e) {
+        results.archiveFailed.push({ agent, error: String(e?.message ?? e).slice(0, 160) })
+      }
+    }
+    for (const issueKey of t.issues) {
+      const m = /^(.+)#(\d+)$/.exec(issueKey)
+      if (!m) {
+        results.closeFailed.push({ issue: issueKey, error: "工单键格式不对（要 repo#N）" })
+        continue
+      }
+      try {
+        await ctx.gitea.closeIssue(m[1], Number(m[2]))
+        new Book(ctx.cfg.stateFile).setIssue(issueKey, { state: "done" })
+        results.closed.push(issueKey)
+      } catch (e) {
+        results.closeFailed.push({ issue: issueKey, error: String(e?.message ?? e).slice(0, 160) })
+      }
+    }
+    ctx.tasks.close(name)
+    ctx.log?.(`task ${name} 收摊：agent 关 ${results.archived.length}/${t.agents.length}（失败 ${results.archiveFailed.length}），工单关 ${results.closed.length}/${t.issues.length}（失败 ${results.closeFailed.length}）`)
+    return ok(results)
   }
 
   // router 编排专用：把审查意见等续说给既有工作会话（输入排队，立即返回）。
