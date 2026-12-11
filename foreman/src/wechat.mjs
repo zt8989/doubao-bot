@@ -328,11 +328,6 @@ export class WeChatGateway {
       // client 格式与 chat.send 的 cleanClientId 兼容（字母数字._:-）；持久层去重：
       // handler 失败/重启后 SDK 重投同一批，命中 dedupeKey 即丢弃并计 duplicates。
       const clientId = `wechat-${verdict.messageId}`.slice(0, 128)
-      // IM 消息 1 分钟合并同类分批（2026-12-11 用户令）：同会话消息进同一合并组，
-      // available_at 每条顺延 1 分钟（滚动静默窗），窗内的消息合并成一条投给 router；
-      // Chat UI 的消息不走这条（实时）。
-      const coalesceKey = `chat:im:${verdict.chatType}:${verdict.chatId}`
-      const availableAt = new Date(Date.now() + 60000).toISOString()
       const result = this.ctx.inbox.enqueue({
         kind: "chat.message",
         text: inboxText,
@@ -347,9 +342,6 @@ export class WeChatGateway {
         },
         dedupeKey: `chat:message:${clientId}`,
         dedupeMode: "forever",
-        coalesceKey,
-        coalesceMode: "append",
-        availableAt,
       })
       if (result?.status === "dropped" || String(result?.reason ?? "").startsWith("duplicate")) {
         this.status.duplicates++

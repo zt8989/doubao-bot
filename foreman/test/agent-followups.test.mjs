@@ -42,6 +42,7 @@ function mkCtx({ status, info, runningMap, notify, ...cfgExtra } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-followups-"))
   const cfg = {
     stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0,
     notify: { enabled: true, session: "boss", maxAttempts: 2, events: ["done"], ...notify },
     deliver: { mode: "existing" },
     ...cfgExtra,
@@ -233,7 +234,8 @@ test("C·纯 sweep：入箱超时的结论告警路由一次，同事件不重�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-followups-sweep-"))
   let inbox
   try {
-    const cfg = { stateFile: path.join(dir, "state.json"), notify: { deliveryAlert: true, deliveryAlertMinutes: 5 } }
+    const cfg = { stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0, notify: { deliveryAlert: true, deliveryAlertMinutes: 5 } }
     inbox = new InboxStore(new DatabaseSync(path.join(dir, "console.db")))
     const book = new Book(cfg.stateFile)
     const sixMinAgo = new Date(Date.now() - 6 * 60000)
@@ -266,7 +268,8 @@ test("C·出生画面超时：unborn 挂起超 N 分钟告警路由；真作答�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-followups-unborn-"))
   let inbox
   try {
-    const cfg = { stateFile: path.join(dir, "state.json"), notify: { deliveryAlertMinutes: 5 } }
+    const cfg = { stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0, notify: { deliveryAlertMinutes: 5 } }
     inbox = new InboxStore(new DatabaseSync(path.join(dir, "console.db")))
     const book = new Book(cfg.stateFile)
     book.setWatch({ target: "conv-1030", name: "researcher-1030", issueKey: "demo/demo#1" })

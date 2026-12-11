@@ -22,7 +22,8 @@ function fixture({ branch = "fix/issue-18" } = {}) {
   const opened = []
   const ctx = {
     stateFile: path.join(dir, "state.json"),
-    cfg: { stateFile: path.join(dir, "state.json") },
+      taskUpdateBatchMs: 0,
+    cfg: { stateFile: path.join(dir, "state.json"), taskUpdateBatchMs: 0 },
     state: { watchers: new Map() },
     log: () => {},
     tasks: new TaskStore(new DatabaseSync(":memory:")),

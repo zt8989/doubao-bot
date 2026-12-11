@@ -34,6 +34,7 @@ function mkRepo(dir, name) {
 function mkCfg(dir) {
   return {
     stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0,
     worktreeDir: path.join(dir, "worktrees"),
     pollSeconds: 20,
     timeoutMinutes: 90,

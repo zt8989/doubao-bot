@@ -143,13 +143,23 @@ export class InboxStore {
       // 中间行标 merged；processing 无法撤回，处理中到达的新事件留给下一轮。
       if (coalesceMode === "append") {
         const pendings = this.db.prepare(`
-          SELECT id, text FROM agent_inbox WHERE coalesce_key = ? AND status = 'pending' ORDER BY id ASC
+          SELECT id, text, payload FROM agent_inbox WHERE coalesce_key = ? AND status = 'pending' ORDER BY id ASC
         `).all(coalesceKey)
         if (pendings.length) {
           const first = pendings[0]
           const mergedText = [...pendings.map((p) => p.text), text].filter((t) => String(t ?? "").trim()).join("\n\n")
-          this.db.prepare("UPDATE agent_inbox SET text = ?, available_at = ?, updated_at = ? WHERE id = ?")
-            .run(mergedText, availableAt || at, at, first.id)
+          // payload.reported 累积：批量投递后 deliverTaskUpdate 要给每条来源会话记账（免重）
+          const reported = []
+          for (const row of [...pendings, { payload: JSON.stringify(payload || {}) }]) {
+            try {
+              const pj = JSON.parse(row.payload || "{}")
+              if (Array.isArray(pj.reported)) reported.push(...pj.reported)
+              else if (pj.taskId) reported.push({ taskId: pj.taskId, fingerprint: pj.fingerprint ?? "", phase: pj.phase ?? "" })
+            } catch {}
+          }
+          const mergedPayload = JSON.stringify({ ...JSON.parse(first.payload || "{}"), reported })
+          this.db.prepare("UPDATE agent_inbox SET text = ?, payload = ?, updated_at = ? WHERE id = ?")
+            .run(mergedText, mergedPayload, at, first.id)
           this.db.prepare(`
             UPDATE agent_inbox SET status = 'dropped', reason = 'merged', updated_at = ?
             WHERE coalesce_key = ? AND status = 'pending' AND id != ?

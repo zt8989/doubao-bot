@@ -299,13 +299,14 @@ test("同进程写入后直接 wake Worker，无需等待轮询", async () => {
 })
 
 
-test("append 合并：同组 pending 文本追加、available_at 顺延、中间行 merged（IM 1 分钟分批）", () => {
+test("append 合并：同组 pending 文本追加、available_at 固定首条投递点、中间行 merged（IM 1 分钟分批）", () => {
   const store = new InboxStore(new DatabaseSync(":memory:"))
   const t0 = new Date(Date.now() - 120000).toISOString()
+  const firstDeliveryPoint = new Date(Date.now() - 60000).toISOString()
   const first = store.enqueue({
     kind: "chat.message", text: "第一条", payload: { source: "wechat", chatId: "wx_1" },
     dedupeKey: "c:1", coalesceKey: "chat:im:p2p:wx_1", coalesceMode: "append",
-    availableAt: new Date(Date.now() - 60000).toISOString(),
+    availableAt: firstDeliveryPoint,
   }, new Date(t0))
   assert.equal(first.status, "pending")
   const second = store.enqueue({
@@ -327,7 +328,7 @@ test("append 合并：同组 pending 文本追加、available_at 顺延、中间
   const merged = store.get(first.id)
   assert.equal(merged.text, "第一条\n\n第二条\n\n第三条", "三条文本按序追加")
   assert.equal(merged.status, "pending")
-  assert.ok(merged.availableAt > new Date(Date.now() + 50000).toISOString(), "available_at 顺延到最后一条的投递点")
+  assert.equal(merged.availableAt, firstDeliveryPoint, "available_at 固定节拍：保持首条投递点，不因追加顺延（防饿死）")
   // 不同组不受影响：新组首条正常 pending
   const other = store.enqueue({
     kind: "chat.message", text: "别的会话", payload: {},

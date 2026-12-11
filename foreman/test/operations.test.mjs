@@ -57,6 +57,7 @@ test("pickupOnce：巡检与派单操作落库，run 能拿到 consoleStore 记�
     const ctx = {
       cfg: {
         stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0,
         pickup: { auto: true, maxPerRound: 1 },
         workHours: { enabled: false },
         repos: [],

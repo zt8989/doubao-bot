@@ -11,7 +11,8 @@ import { enqueueTaskUpdate, deliverTaskUpdate, taskOwner } from "../src/taskeven
 function setup() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-task-events-"))
   const db = new DatabaseSync(path.join(dir, "console.db"))
-  const cfg = { stateFile: path.join(dir, "state.json"), service: { http: { db: path.join(dir, "console.db") } } }
+  const cfg = { stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0, service: { http: { db: path.join(dir, "console.db") } } }
   const book = new Book(cfg.stateFile)
   const inbox = new InboxStore(db)
   return { dir, cfg, book, inbox, db }
@@ -36,7 +37,8 @@ test("task.update 入箱保留最终回复并按工单所属编排路由；Worke
     assert.equal(book.notified["conv-worker"], undefined, "仅入箱不能提前消费任务指纹")
     assert.equal(queued.length, 0, "Schedule/poll 不直接给 Agent 发消息")
 
-    const [event] = inbox.claimBatch(new Date("2026-11-19T01:02:00Z"))
+    // task.update 现在带 1 分钟合并窗（available_at=now+60s）：claim 要越过投递点
+    const [event] = inbox.claimBatch(new Date(Date.now() + 120000))
     assert.equal(event.kind, "task.update")
     assert.equal(event.payload.issueKey, "demo/demo#7")
     assert.equal(event.payload.finalText, "已修改并提交；npm test 通过。")
@@ -249,6 +251,50 @@ test("其他 queue 异常不兜底路由，保留原错误并重试", async () =
     await assert.rejects(deliverTaskUpdate(ctx, event), /temporary queue failure/)
     assert.equal(calls, 1)
     assert.equal(book.notified["conv-worker"], undefined)
+  } finally {
+    inbox.db.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+
+test("task.update 1 分钟合并同组分批：append 累积 + deliverTaskUpdate 逐条记账免重", async () => {
+  const { dir, cfg, book, inbox } = setup()
+  try {
+    book.setIssue("demo/demo#7", { state: "working", orchestrator: "conv-orch" })
+    const watcherA = { target: "conv-a", name: "coder-a", issueKey: "demo/demo#7", repo: "demo/demo", number: 7 }
+    const watcherB = { target: "conv-b", name: "coder-b", issueKey: null, notifyTo: "conv-orch" }
+    const ctx = { cfg, book, inbox, state: {} }
+    const t = new Date()
+
+    // 会话 A 的结论（轮询口径，指纹与轮询同源）
+    const a = await import("../src/service.mjs")
+    enqueueTaskUpdate(ctx, { watcher: watcherA, phase: "finished", fingerprint: "fp-a", finalText: "A 的结论", observedAt: t })
+    // 会话 B 的结论（1 分钟窗内到达：append 进同一条批量事件）
+    enqueueTaskUpdate(ctx, { watcher: watcherB, phase: "finished", fingerprint: "fp-b", finalText: "B 的结论", observedAt: new Date(t.getTime() + 5000) })
+
+    const pending = inbox.list({ status: "pending" }).filter((e) => e.kind === "task.update")
+    assert.equal(pending.length, 1, "同窗的两条结论合并成一条批量事件")
+    assert.match(pending[0].text, /A 的结论/)
+    assert.match(pending[0].text, /B 的结论/)
+    assert.equal(pending[0].payload.owner, "conv-orch")
+    assert.equal(pending[0].payload.reported.length, 2, "reported 逐条记账")
+    assert.equal(pending[0].payload.reported[0].fingerprint, "fp-a")
+    assert.ok(new Date(pending[0].availableAt) >= t, "batchMs=0 时 available_at=入箱时点（测试口径）")
+
+    // 投递后：两个会话都按各自指纹落 notified（免重），漏一条就会重复投递
+    const queued = []
+    const ctx2 = { cfg, book: new Book(cfg.stateFile), inbox,
+      session: { queue: async (target, text) => queued.push({ target, text }) }, state: {} }
+    const [event] = inbox.claimBatch(new Date(Date.now() + 120000))
+    await deliverTaskUpdate(ctx2, event)
+    inbox.complete(event.id)
+    const notified = new Book(cfg.stateFile).notified
+    assert.equal(notified["conv-a"].fingerprint, "fp-a")
+    assert.equal(notified["conv-b"].fingerprint, "fp-b")
+    assert.equal(queued.length, 1)
+    assert.match(queued[0].text, /A 的结论/)
+    assert.match(queued[0].text, /B 的结论/)
   } finally {
     inbox.db.close()
     fs.rmSync(dir, { recursive: true, force: true })

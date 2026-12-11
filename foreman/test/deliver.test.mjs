@@ -255,6 +255,7 @@ test("端到端：任务回复只 queue 给所属 Agent，不走 deliver.new 或
     const promptFile = path.join(dir, "fixed.md")
     fs.writeFileSync(promptFile, "# 固定提示词\n")
     const cfg = {
+      taskUpdateBatchMs: 0,
       stateFile: path.join(dir, "state.json"),
       worktreeDir: path.join(dir, "worktrees"),
       agent: "dws",

@@ -14,6 +14,7 @@ function mkCtx({ runningMap, status, notify }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-poll-sidebar-"))
   const cfg = {
     stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0,
     notify: { enabled: true, session: "boss", events: ["done"] },
     deliver: { mode: "existing" },
   }
@@ -271,7 +272,8 @@ test("gone 之后又出现在侧边栏：清 gone 并重新判一轮", async () 
 test("PR 已合并（会话已归档）：不再给编排会话补一条结论通知，但 notify 节点照样落痕", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-poll-archived-"))
   try {
-    const cfg = { stateFile: path.join(dir, "state.json"), notify: { enabled: true, session: "boss", events: ["done"] }, deliver: { mode: "existing" } }
+    const cfg = { stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0, notify: { enabled: true, session: "boss", events: ["done"] }, deliver: { mode: "existing" } }
     const book = new Book(cfg.stateFile)
     book.setWatch({ target: "conv-a", name: "w", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "boss" })
     book.setIssue("demo/demo#1", { state: "done", pr: 12 })
@@ -306,6 +308,7 @@ test("普通最终回复：只入 Inbox，由 Worker 投给编排，不拼整段
   try {
     const cfg = {
       stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0,
       notify: { enabled: true, session: "boss", events: ["done", "failed"] },
       deliver: { mode: "existing" },
       sessionFlow: { enabled: true },
@@ -357,6 +360,7 @@ test("Worker queue 失败：事件留在 Inbox，任务不 idle；重试成功�
   try {
     const cfg = {
       stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0,
       notify: { enabled: true, session: "auto", maxAttempts: 2, events: ["done", "failed"] },
       deliver: { mode: "existing" },
       sessionFlow: { enabled: true },
@@ -413,6 +417,7 @@ test("缺 PR 的收工降级为「未完成」投递，附缺失项；送达后�
   try {
     const cfg = {
       stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0,
       notify: { enabled: true, session: "boss", events: ["done"] },
       deliver: { mode: "existing" },
     }
@@ -480,6 +485,7 @@ test("reviewer 会话不开 PR：watch.role=reviewer 豁免收工校验", async 
   try {
     const cfg = {
       stateFile: path.join(dir, "state.json"),
+      taskUpdateBatchMs: 0,
       notify: { enabled: true, session: "boss", events: ["done"] },
       deliver: { mode: "existing" },
     }

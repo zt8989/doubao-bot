@@ -14,6 +14,7 @@ function tmpDir() {
 
 function mkCfg(dir, over = {}) {
   return {
+    taskUpdateBatchMs: 0,
     stateFile: path.join(dir, "state.json"),
     agent: "dws",
     pollSeconds: 20,

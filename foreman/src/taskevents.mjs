@@ -91,7 +91,11 @@ export function enqueueTaskUpdate(ctx, { watcher, phase, fingerprint = "", final
       observedAt: stamp,
     },
     dedupeKey: `task:${watcher.target}:${phase}:${fingerprint || stamp}`,
-    coalesceKey: `task:${watcher.target}:update`,
+    // 2026-12-11 用户令：状态汇报类 1 分钟合并同组分批——append 累积（payload.reported 逐条记账），
+    // available_at 顺延 1 分钟滚动窗，窗内的多会话结论合并成一条投给 router；Chat 用户消息不受影响（实时）。
+    coalesceKey: "task:batch:update",
+    coalesceMode: "append",
+    availableAt: new Date(Date.now() + Math.max(0, Number(ctx.cfg?.taskUpdateBatchMs ?? 60000))).toISOString(),
   }, at)
   return { ...outcome, ok: true, owner, text }
 }
@@ -251,6 +255,18 @@ export async function deliverTaskUpdate(ctx, event) {
     if (["finished", "settled", "failed", "unfinished"].includes(p.phase)) {
       book.markNotified(p.taskId, p.fingerprint, { phase: p.phase, chars: String(p.finalText ?? "").length })
       book.markIdle(p.taskId, { fingerprint: p.fingerprint })
+    }
+    // 合并分批（2026-12-11）：批量事件里可能串了多条来源会话——逐条记账（免重）。
+    // 漏记一条，那条会话的结论就会在下一轮轮询被重复投递。
+    const reported = Array.isArray(p.reported) ? p.reported : []
+    for (const entry of reported) {
+      if (!entry?.taskId || entry.taskId === p.taskId) continue
+      book.clearIdle(entry.taskId)
+      book.clearGone(entry.taskId)
+      if (["finished", "settled", "failed", "unfinished"].includes(entry.phase)) {
+        book.markNotified(entry.taskId, entry.fingerprint, { phase: entry.phase, chars: String(entry.finalText ?? "").length })
+        book.markIdle(entry.taskId, { fingerprint: entry.fingerprint })
+      }
     }
   }
   return { ok: true, target: deliveredTarget, originalTarget: target, fallback, taskId: p.taskId, phase: p.phase }
