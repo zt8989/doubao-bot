@@ -37,14 +37,19 @@ test("builtinAgentPromptPath：返回存在的岗位提示词绝对路径；未�
   assert.match(coderText, /全量测试一律禁止/)
   assert.doesNotMatch(coderText, /任务包明确要求时才跑/)
   // 未知名字：报错给外置岗位指引（~/.foreman/agents/<名称>.md 即岗位，无白名单）
-  assert.throws(() => builtinAgentPromptPath("nope"), /role 只支持.*\.foreman.*agents/s)
+  assert.throws(() => builtinAgentPromptPath("nope"), /岗位提示词缺失.*examples.*\.foreman.*agents/s)
 })
 
-test("listAgentPrompts：内置四岗 + 外置全量可见，README 不算岗位", () => {
+test("listAgentPrompts：岗位全部来自外置（内置已不再保留），README 不算岗位", () => {
   const list = listAgentPrompts()
   const names = list.map((p) => p.name)
-  // 内置四岗全在
-  for (const n of ["coder", "reviewer", "researcher", "acceptance"]) assert.ok(names.includes(n), `应有内置 ${n}`)
+  // 四个标准岗位的主本已外置到 ~/.foreman/agents/，全部 external
+  for (const n of ["coder", "reviewer", "researcher", "acceptance"]) {
+    const hit = list.find((p) => p.name === n)
+    assert.ok(hit, `应有 ${n}`)
+    assert.equal(hit.source, "external", `${n} 应来自外置`)
+    assert.match(hit.path, new RegExp(`\\.foreman[\\\\/]agents[\\\\/]${n}\\.md$`))
+  }
   // 外置 deliver 在且路径指向固定文件夹
   const deliver = list.find((p) => p.name === "deliver")
   assert.ok(deliver, "应有外置 deliver")

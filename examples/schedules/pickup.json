@@ -1,0 +1,8 @@
+{
+  "id": "pickup",
+  "label": "我的工单自动接单",
+  "cron": "*/5 * * * *",
+  "enabled": true,
+  "executor": "script",
+  "script": "[object Object]"
+}

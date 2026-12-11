@@ -110,7 +110,7 @@ test("openWorkSession：--repo 与 --cwd 互斥；--cwd 缺目录同样报错", 
 
 test("openWorkSession：参数校验（role/repo/task-file）", async () => {
   const { ctx, repoDir, taskFile } = fixture()
-  await assert.rejects(() => openWorkSession(ctx, { role: "boss", repo: repoDir, taskFile }), /role 只支持/)
+  await assert.rejects(() => openWorkSession(ctx, { role: "boss", repo: repoDir, taskFile }), /岗位提示词缺失/)
   // 合并口径：master 前缀「--repo/--cwd 要是存在的目录」+ followups 的 ws add 指引
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", taskFile }), /--repo\/--cwd 要是存在的目录.*ws add/)
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", repo: repoDir }), /task-file 要是存在/)

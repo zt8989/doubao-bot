@@ -1,0 +1,8 @@
+{
+  "id": "apiWatch",
+  "label": "存量接口变更巡检",
+  "cron": "0 9-18/2 * * 1-5",
+  "enabled": true,
+  "executor": "script",
+  "script": "apiWatch"
+}

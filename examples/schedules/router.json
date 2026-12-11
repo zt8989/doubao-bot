@@ -1,0 +1,8 @@
+{
+  "id": "router",
+  "label": "执行会话轮询",
+  "cron": "* * * * *",
+  "enabled": true,
+  "executor": "script",
+  "script": "router"
+}

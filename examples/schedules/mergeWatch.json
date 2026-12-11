@@ -1,0 +1,8 @@
+{
+  "id": "mergeWatch",
+  "label": "合并目标巡检",
+  "cron": "*/5 * * * *",
+  "enabled": true,
+  "executor": "script",
+  "script": "mergeWatch"
+}
