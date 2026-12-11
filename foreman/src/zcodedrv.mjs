@@ -24,7 +24,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { exec, expandHome, extractJson, sleep } from "./util.mjs"
-import { ZcTranscript } from "./zctranscript.mjs"
+import { ZcTranscript, clampText } from "./zctranscript.mjs"
 import { HerdrCoreClient, HerdrCoreError } from "./herdrcore.mjs"
 
 export class ZcodeError extends Error {
@@ -288,6 +288,47 @@ class ZcodeDriverBase {
       error: String(entry.error ?? ""),
       reply: { finished: !running },
     }
+  }
+
+  // 任意会话历史（2026-12-12 researcher 会话分析用）：账本名/伪 id/convId/sess_ id 任一解析，
+  // 直读 zcode 会话库全量转录拼成可读文本——文本全留、工具只留名字与状态、推理块跳过，
+  // 整篇 clampText 限长（默认前后各 3 万字）。读不到/解析不出返回 ok:false，调用方透传。
+  async history(target, { maxChars = 60000 } = {}) {
+    const entry = this.ledger.resolve(target)
+    let sid = String(entry?.sessionId ?? "").trim()
+    if (!sid && /^sess_[\w-]+$/.test(String(target ?? "").trim())) {
+      sid = String(target).trim()
+    }
+    // 账本条目缺 sessionId（重启后的新会话常态）：目录 + 打开时间窗回查 zcode 会话库。
+    if (!sid && entry?.cwd) {
+      sid = await this.zc
+        .resolveSessionId({ directory: entry.cwd, sinceMs: Number(entry.updatedAt ?? 0) })
+        .catch(() => "")
+    }
+    if (!sid || !/^sess_[\w-]+$/.test(sid)) {
+      return { ok: false, error: "not-found", message: `解析不出会话：${target}（用账本会话名或 sess_ 开头的会话 id）` }
+    }
+    const { messages, parts } = await this.zc.tail(sid, { sinceMs: 0 })
+    if (!messages.length && !parts.length) {
+      return { ok: false, error: "empty", message: `该会话在 zcode 会话库里没有记录：${sid}` }
+    }
+    const roleOf = new Map(messages.map((m) => [m.id, m.role]))
+    const lines = []
+    let lastMid = ""
+    for (const p of parts) {
+      if (p.messageId !== lastMid) {
+        lastMid = p.messageId
+        const time = new Date(Number(p.timeCreated) || 0).toISOString().slice(5, 16).replace("T", " ")
+        lines.push(`\n──[${time} ${roleOf.get(p.messageId) ?? "?"}]──`)
+      }
+      if (p.type === "text") lines.push(p.text)
+      else if (p.type === "tool") lines.push(`[工具 ${p.tool} · ${p.status}]`)
+      // reasoning / step-start / step-finish：不进转录（结论分析不看内心戏）
+    }
+    const full = lines.join("\n")
+    const half = Math.max(1000, Math.floor(Number(maxChars) / 2))
+    const transcript = clampText(full, { head: half, tail: half })
+    return { ok: true, session: sid, messages: messages.length, chars: full.length, truncated: full.length > transcript.length, transcript }
   }
 
   async info(target) {
