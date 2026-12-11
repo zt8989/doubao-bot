@@ -2566,7 +2566,6 @@ export function boundInitiators(book) {
 // 废弃命令名单（2026-12-11 用量统计后标记）：执行照旧但每次进日志；观察期内仍无使用就整条删除。
 // 依据=~/.foreman/cmd-usage.json 与 zcode 会话库全量历史（agent 调用），零使用或数周前个位数使用。
 export const DEPRECATED_COMMANDS = new Map([
-  ["workflow", "0 使用（引擎视图走 /api/snapshot；pause/resume 从未用过）"],
   ["mail request", "0 使用；mail 定时调度已停用"],
   ["mail poll", "0 使用；mail 定时调度已停用"],
   ["mail requests", "0 使用；mail 定时调度已停用"],
@@ -3396,35 +3395,6 @@ export async function handleRequest(ctx, req) {  const id = req?.id
 
   // workflow 节点：查看 / 暂停 / 继续。节点级开关——只停这一个节点自己的自动动作，
   // 不停止整条 workflow（在跑的单、后面的节点照常走）。
-  if (cmd === "workflow") {
-    const action = String(req.action ?? "view").trim()
-    if (action === "view") {
-      return ok({
-        workflows: ctx.engine?.workflows() ?? [],
-        nodes: ctx.engine?.nodes() ?? [],
-        active: {
-          own: ctx.engine?.active?.("own")?.length ?? 0,
-          review: ctx.engine?.active?.("review")?.length ?? 0,
-          maxOwn: Number(ctx.cfg.pickup?.maxRunning) || 2,
-        },
-        runs: ctx.engine?.runs?.(20) ?? [],
-      })
-    }
-    const stage = String(req.stage ?? "").trim()
-    if (!stage) return fail("bad-request", "workflow 节点操作需要 stage")
-    const known = (ctx.engine?.nodes() ?? []).find((n) => n.stage === stage)
-    if (!known) return fail("bad-request", `没有这个节点：${stage}`)
-    const paused = action === "pause" ? true : action === "resume" ? false : undefined
-    if (paused === undefined) return fail("bad-request", `action 只能是 view / pause / resume，收到 ${action}`)
-    try {
-      const saved = ctx.engine.setPaused(stage, paused)
-      ctx.log?.(`workflow 节点 ${stage} 已${saved.paused ? "暂停" : "继续"}`)
-      return ok({ stage, paused: saved.paused, nodes: ctx.engine?.nodes() ?? [] })
-    } catch (e) {
-      return fail("workflow-error", e.message)
-    }
-  }
-
   if (cmd === "status") {
     const bookNow = new Book(ctx.cfg.stateFile)
     return ok({

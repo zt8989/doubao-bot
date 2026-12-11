@@ -115,8 +115,6 @@ const HELP = `foreman — 接单编排 + 常驻服务
               send / request / poll / requests / approve / reject（详见 README「邮件验收」）
   ws add      一工程一工作区：工单跨工程时现开一个工作区（幂等），执行会话不许跨目录改
   ws list     看这条工单已经开了哪几个工程的工作区
-  workflow view                            看两条流程（自有工单 / 他人 PR）的节点与累计次数
-  workflow pause|resume <节点>             暂停/继续某个节点（只停这个节点，不停止整条流程）
   issue comment|close   评论/关单（可选：用它才会记账，直接 gitea 也行）
   --no-service  跳过自动握手与拉起（逃生口）
 
@@ -420,23 +418,6 @@ async function cmdWs(pos, flags) {
     req.force = flags.force === true
   }
   const r = await callRaw(resolveTarget(cfg), req, 300000)
-  if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
-  return out({ ok: true, ...r })
-}
-
-// workflow：看两条流程的节点、暂停/继续某个节点（节点级开关，不停止整条流程）。
-async function cmdWorkflow(pos, flags) {
-  const cfg = loadConfig(flags.config)
-  const sub = pos.shift() || "view"
-  if (!["view", "pause", "resume"].includes(sub)) throw new Error("用法：foreman workflow view | pause <节点> | resume <节点>")
-  const req = { id: "cli", cmd: "workflow", action: sub === "view" ? "view" : sub }
-  warnDeprecated("workflow")
-  if (sub !== "view") {
-    const stage = String(pos.shift() ?? "").trim()
-    if (!stage) throw new Error(`用法：foreman workflow ${sub} <节点>`)
-    req.stage = stage
-  }
-  const r = await callRaw(resolveTarget(cfg), req, 60000)
   if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
   return out({ ok: true, ...r })
 }
@@ -1089,8 +1070,6 @@ async function main() {
       return cmdStatus(pos, flags)
     case "watch":
       return cmdWatch(pos, flags)
-    case "workflow":
-      return cmdWorkflow(pos, flags)
     case "ws":
       return cmdWs(pos, flags)
     case "pr":

@@ -46,16 +46,6 @@ const stampText = (v) => {
   return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }
 // 账本状态兜底：CLI 派单（foreman run）不进服务的 workflow 实例，靠这层把节点位置推出来。
-const STATE_STAGE = {
-  planned: "pickup",
-  working: "dispatch",
-  "pr-open": "pr-open",
-  done: "close",
-  "needs-human": "develop",
-  blocked: "develop",
-  escalated: "conclude",
-  failed: "develop",
-}
 
 /* ---------------- 主题切换（下拉） ---------------- */
 const THEME_OPTIONS = [
@@ -608,9 +598,6 @@ class FmTasks extends LitElement {
     sessions: { attribute: false },
     summary: { attribute: false },
     isToday: { type: Boolean },
-    nodes: { attribute: false },
-    runs: { attribute: false },
-    workflows: { attribute: false },
     scope: { type: String },
     // tab：today（今日/某天已分配）| pending（待分配，可点接单）
     tab: { type: String },
@@ -627,85 +614,6 @@ class FmTasks extends LitElement {
   }
   createRenderRoot() {
     return this
-  }
-  toggle(key) {
-    this.openKey = this.openKey === key ? "" : key
-    this.requestUpdate()
-  }
-  // 一张单的节点时间线：run 当前停在哪，前序节点算走过、后序算待跑。
-  detail(t) {
-    const key = `${t.repo}#${t.number}`
-    // 同一张单可能同时有「自有工单」与「他人 PR」两条流程的实例（比如自己的 PR 被别人也扫过）：
-    // 优先挑在跑的，其次挑自有工单那条，最后才退回别的，避免把自己的单显示成别人 PR 的流程。
-    const matches = (this.runs || []).filter((r) => r.key === key)
-    const live =
-      matches.find((r) => r.status === "running" && r.workflow === "own") ||
-      matches.find((r) => r.workflow === "own") ||
-      matches.find((r) => r.status === "running") ||
-      matches[0]
-    // CLI 派单（foreman run）不进服务进程，没有 workflow 实例：按账本状态推一个，
-    // 否则详情会整排「待跑」，看着像这条单压根没开始。
-    const derived = live
-      ? null
-      : STATE_STAGE[t.state]
-        ? { workflow: "own", stage: STATE_STAGE[t.state], status: t.state === "done" ? "done" : "running", derived: true }
-        : null
-    const run = live ?? derived
-    const flow = (this.workflows || []).find((w) => w.id === (run?.workflow ?? "own"))
-    const stages = flow?.stages ?? []
-    const nodes = this.nodes || []
-    const at = stages.findIndex((s) => s.stage === (run?.stage ?? ""))
-    return html`
-      <tr class="detail-row">
-        <td colspan="7">
-          <div class="task-detail">
-            <div class="task-detail-head">
-              <span class="hint">${flow ? `${flow.name} · ${flow.description}` : "这条工单还没进 workflow"}</span>
-              <span class=${"badge " + (run?.status === "done" ? "done" : "working")}>${run
-                ? (run.status === "done" ? "流程已完成" : `当前节点 ${run.stage || "—"}${derived ? "（按账本状态推算）" : ""}`)
-                : "未开始"}</span>
-            </div>
-            ${stages.length
-              ? html`<ol class="wf-nodes compact">
-                  ${stages.map((st, i) => {
-                    const n = nodes.find((x) => x.stage === st.stage) || {}
-                    const state = at < 0 ? "pending" : i < at ? "passed" : i === at ? "current" : "pending"
-                    const label = state === "passed" ? "已走过" : state === "current" ? "当前" : "待跑"
-                    // 只有「当前节点」能暂停：已走过的、还没跑到的（待跑）都不给按钮。
-                    const canToggle = !!run && run.status !== "done" && state === "current"
-                    return html`
-                      <li class=${"wf-node is-" + state}>
-                        <div class="wf-node-main">
-                          <span class="wf-stage">${st.stage}</span>
-                          <span class=${"badge " + (state === "current" ? "working" : state === "passed" ? "done" : "planned")}>${label}</span>
-                          ${state === "pending"
-                            ? "" // 还没跑到的节点没有更新时间：不占位、不显示
-                            : (() => {
-                                const own = run?.stageAt?.[st.stage] ?? ""
-                                const time = own || n.lastAt || ""
-                                const kind = own
-                                  ? "本单在这个节点的更新时间"
-                                  : n.lastAt
-                                    ? "这个节点最近一次执行时间（不一定是本单）"
-                                    : "本单最近更新时间"
-                                const text = stampText(time) || t.updatedAtClock || "—"
-                                return html`<span class="wf-time" title=${kind}><span class="k">更新</span> ${text}</span>`
-                              })()}
-                          ${n.paused ? html`<span class="badge failed">已暂停</span>` : ""}
-                        </div>
-                        <div class="wf-node-sub">${st.description}</div>
-                        ${canToggle
-                          ? html`<button class="ghost wf-btn" @click=${() => emit(this, "node-toggle", { stage: st.stage, paused: !n.paused })}>
-                              ${n.paused ? "继续" : "暂停"}
-                            </button>`
-                          : ""}
-                      </li>`
-                  })}
-                </ol>`
-              : html`<div class="hint">还没有节点记录：这条单还没被分配到 workflow。</div>`}
-          </div>
-        </td>
-      </tr>`
   }
   // 待分配：全部 open 工单，只做账本去重；标签原样展示，过滤规则仍只作用于自动巡检。
   pendingView() {
@@ -807,20 +715,16 @@ class FmTasks extends LitElement {
         <td>${node.issueState ? html`<span class=${"badge " + node.issueState}>${STATE_LABEL[node.issueState] || node.issueState}</span>` : "—"}</td>
         <td class="branch-cell">${node.prKey ? `${node.prKey} · ${node.prMerged ? "已合并" : "待合并"}` : "—"}</td>
         <td class="detail-cell">
-          ${task
-            ? html`<button class="ghost" @click=${() => this.toggle(detailKey)}>${this.openKey === detailKey ? "收起" : "详情"}</button>
-                ${task.state === "pr-open"
-                  ? html`<button
-                      class="ghost session-complete"
-                      title="核对远端 PR 已合并后，将工单置为已完成并执行既有清理"
-                      ?disabled=${this.completeBusy !== ""}
-                      @click=${() => emit(this, "task-complete", { repo: task.repo, number: task.number })}
-                    >${this.completeBusy === detailKey ? "完成中…" : "手动完成"}</button>`
-                  : ""}`
+          ${task && task.state === "pr-open"
+            ? html`<button
+                class="ghost session-complete"
+                title="核对远端 PR 已合并后，将工单置为已完成并执行既有清理"
+                ?disabled=${this.completeBusy !== ""}
+                @click=${() => emit(this, "task-complete", { repo: task.repo, number: task.number })}
+              >${this.completeBusy === detailKey ? "完成中…" : "手动完成"}</button>`
             : "—"}
         </td>
       </tr>
-      ${detailKey && this.openKey === detailKey ? this.detail(task) : ""}
       ${(node.children || []).map((child, index, children) =>
         this.sessionRow(child, depth + 1, index === children.length - 1 ? "└─ " : "├─ "))}`
   }
@@ -843,7 +747,6 @@ class FmTasks extends LitElement {
             <th>工单</th>
             <th class="col-issue-state">工单状态</th>
             <th class="col-pr">PR</th>
-            <th class="col-detail">详情</th>
           </tr></thead>
           <tbody>${paged.rows.map((node) => this.sessionRow(node))}</tbody>
         </table>
@@ -883,7 +786,7 @@ class FmTasks extends LitElement {
                 </button>`
               : html`<span class="hint">${sessionMode
                   ? `${summary.sessions ?? 0} 会话 · 真实运行 ${summary.runningWorkers ?? 0} · 未收口 ${summary.unresolvedIssues ?? 0}`
-                  : rows.length ? `${rows.length} 条 · 点「详情」看每个节点` : "暂无"}</span>`}
+                  : rows.length ? `${rows.length} 条` : "暂无"}</span>`}
           </div>
         </div>
         ${tab === "today" && this.completeError ? html`<div class="note error" role="alert">${this.completeError}</div>` : ""}
@@ -900,7 +803,6 @@ class FmTasks extends LitElement {
                       <th class="col-branch">分支</th>
                       <th class="col-try">尝试</th>
                       <th class="col-time">更新</th>
-                      <th class="col-detail">详情</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -920,7 +822,6 @@ class FmTasks extends LitElement {
                           <td class="try-cell">${t.attempts ? `#${t.attempts}` : "—"}</td>
                           <td class="time-cell">${t.updatedAtClock || "—"}</td>
                           <td class="detail-cell">
-                            <button class="ghost" @click=${() => this.toggle(key)}>${this.openKey === key ? "收起" : "详情"}</button>
                             ${t.state === "pr-open"
                               ? html`<button
                                   class="ghost"
@@ -929,10 +830,9 @@ class FmTasks extends LitElement {
                                   ?disabled=${this.completeBusy !== ""}
                                   @click=${() => emit(this, "task-complete", { repo: t.repo, number: t.number })}
                                 >${this.completeBusy === key ? "完成中…" : "手动完成"}</button>`
-                              : ""}
+                              : "—"}
                           </td>
-                        </tr>
-                        ${this.openKey === key ? this.detail(t) : ""}`
+                        </tr>`
                     })}
                   </tbody>
                 </table>
@@ -2000,8 +1900,6 @@ class FmConsole extends LitElement {
     outboxBusy: { type: String },
     inboxError: { type: String },
     outboxError: { type: String },
-    workflow: { attribute: false },
-    nodeBusy: { type: String },
     taskTab: { type: String },
     taskPage: { type: Number },
     candidatePage: { type: Number },
@@ -2083,8 +1981,6 @@ class FmConsole extends LitElement {
     this.outboxBusy = ""
     this.inboxError = ""
     this.outboxError = ""
-    this.workflow = null
-    this.nodeBusy = ""
     // 执行载体（noop | dws | zcode）：顶栏切换，写回配置并热生效。
     this.agent = ""
     this.agentBusy = false
@@ -2210,8 +2106,6 @@ class FmConsole extends LitElement {
     this.addEventListener("sidebar-toggle", this._onSidebarToggle)
     this.addEventListener("schedule-save", this._onSchedSave)
     this.addEventListener("schedule-run", this._onScheduleRun)
-    this._onNodeToggle = (e) => this.toggleNode(e.detail)
-    this.addEventListener("node-toggle", this._onNodeToggle)
     this.addEventListener("operation-filter", this._onOpFilter)
     this.addEventListener("queue-filter", this._onQueueFilter)
     this.addEventListener("queue-refresh", this._onQueueRefresh)
@@ -2245,7 +2139,6 @@ class FmConsole extends LitElement {
 
     this._onFocus = () => {
       this.load()
-      this.loadWorkflow()
       if (this.taskTab === "pending") this.loadCandidates()
       if (this.view === "inbox" || this.view === "outbox") this.loadQueue(this.view)
       if (this.view === "schedules") this.loadSchedules()
@@ -2256,7 +2149,6 @@ class FmConsole extends LitElement {
     window.addEventListener("focus", this._onFocus)
 
     this.load()
-    this.loadWorkflow()
     this.loadSchedules()
     this.loadOperations()
     this.loadAgentSessions()
@@ -2265,7 +2157,6 @@ class FmConsole extends LitElement {
     this.loadQueue("outbox")
     this._loadTimer = setInterval(() => {
       this.load()
-      this.loadWorkflow()
       if (this.view === "inbox" || this.view === "outbox") this.loadQueue(this.view)
       if (this.view === "schedules") this.loadSchedules()
       if (this.view === "operations") this.loadOperations()
@@ -2289,7 +2180,6 @@ class FmConsole extends LitElement {
     this.removeEventListener("wechat-save", this._onWeChatSave)
     this.removeEventListener("projects-save", this._onProjectsSave)
     this.removeEventListener("agent-set", this._onAgentSet)
-    this.removeEventListener("node-toggle", this._onNodeToggle)
     this.removeEventListener("operation-filter", this._onOpFilter)
     this.removeEventListener("queue-filter", this._onQueueFilter)
     this.removeEventListener("queue-refresh", this._onQueueRefresh)
@@ -2406,7 +2296,7 @@ class FmConsole extends LitElement {
       this.candNote = body.decision
         ? `已接下 ${key}（决策单）：换了一套提示词让 agent 自己判断要不要做，不登记监听`
         : `已接下 ${key}，工作会话已开`
-      await Promise.all([this.load(), this.loadCandidates({ refresh: true }), this.loadWorkflow()])
+      await Promise.all([this.load(), this.loadCandidates({ refresh: true })])
     } catch (e) {
       this.candError = `接单失败（${key}）：${e.message}`
     } finally {
@@ -2430,7 +2320,7 @@ class FmConsole extends LitElement {
       const body = await res.json()
       if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`)
       this.completeNote = body.skipped === "already-done" ? `${key} 已经是已完成状态` : `${key} 已按远端合并结果完成收尾`
-      await Promise.all([this.load(), this.loadWorkflow(), this.loadOperations()])
+      await Promise.all([this.load(), this.loadOperations()])
     } catch (e) {
       this.completeError = `手动完成失败（${key}）：${e.message}`
     } finally {
@@ -2438,36 +2328,6 @@ class FmConsole extends LitElement {
     }
   }
 
-  async loadWorkflow() {    try {
-      const res = await fetch("/api/workflow", { cache: "no-store" })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const body = await res.json()
-      this.workflow = body.ok === false ? null : body
-    } catch (e) {
-      this.error = `服务 · 拿不到 workflow（${e.message}）`
-    }
-  }
-
-  // 暂停/继续一个节点：只动这个节点自己的自动动作，整条 workflow 照走。
-  async toggleNode({ stage, paused } = {}) {
-    if (!stage || this.nodeBusy) return
-    this.nodeBusy = stage
-    try {
-      const res = await fetch("/api/workflow", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: paused ? "pause" : "resume", stage }),
-      })
-      const body = await res.json()
-      if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`)
-      this.workflow = { ...(this.workflow || {}), nodes: body.nodes || [] }
-      await this.loadWorkflow()
-    } catch (e) {
-      this.error = `节点开关失败：${e.message}`
-    } finally {
-      this.nodeBusy = ""
-    }
-  }
 
   async loadQueue(kind) {
     const queue = kind === "outbox" ? "outbox" : "inbox"
@@ -2859,9 +2719,6 @@ class FmConsole extends LitElement {
                 .sessions=${this.data.sessions}
                 .summary=${this.data.summary}
                 .isToday=${this.data.isToday !== false}
-                .nodes=${this.workflow?.nodes || []}
-                .runs=${this.workflow?.runs || []}
-                .workflows=${this.workflow?.workflows || []}
                 .scope=${this.data.isToday === false ? this.data.day : "今日"}
                 .tab=${this.taskTab}
                 .page=${this.taskPage}

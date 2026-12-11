@@ -76,33 +76,3 @@ test("engine：节点表带 auto/暂停/次数，emit 自动节点时计数 +1",
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
-
-test("HTTP：/api/workflow 看节点、暂停一个节点再继续", async () => {
-  const { dir, stateFile } = tmpState()
-  const states = { paused: [] }
-  const nodes = () => [
-    { stage: "pickup", auto: true, paused: states.paused.includes("pickup"), count: 2 },
-    { stage: "notify", auto: true, paused: states.paused.includes("notify"), count: 5 },
-  ]
-  const ctx = {
-    engine: {
-      workflows: () => [{ id: "own", name: "自有工单", description: "x", stages: [] }],
-      nodes,
-      active: () => [],
-      runs: () => [],
-      setPaused: (stage, paused) => {
-        states.paused = paused ? [...states.paused, stage] : states.paused.filter((s) => s !== stage)
-        return { stage, paused }
-      },
-    },
-  }
-  const h = await startConsoleHttp({ store: {}, ctx, dir, host: "127.0.0.1", port: 0, log: () => {}, onRpc: null })
-  try {
-    // onRpc 没接时该端点返回 501（纯静态场景）
-    const off = await fetch(`${h.url}/api/workflow`)
-    assert.equal(off.status, 501)
-  } finally {
-    await new Promise((r) => h.server.close(r))
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
