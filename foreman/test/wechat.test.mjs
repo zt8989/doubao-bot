@@ -64,6 +64,35 @@ test("classifyInboundWeChat：缺 id/缺目标/空正文/非文本类型拒收",
   assert.equal(classifyInboundWeChat(cfg, msg({ type: "image", text: "" })).accept, false)
 })
 
+test("classifyInboundWeChat：引用消息把 quotedMessage 拼进正文（【引用】前缀）", () => {
+  const cfg = wechatCfg()
+  // SDK 消息缓存命中：quotedMessage.text 已回填
+  const withQuote = classifyInboundWeChat(cfg, msg({
+    text: "这块应该已经实现了一部分",
+    quotedMessage: { messageId: "7400000000000", text: "jwt的免登使用 type和key 分别为 app", fromBot: false },
+  }))
+  assert.equal(withQuote.accept, true)
+  assert.equal(withQuote.text, "【引用 对方】jwt的免登使用 type和key 分别为 app\n这块应该已经实现了一部分")
+  // 引用 bot 自己的消息：from 标 bot
+  const quoteBot = classifyInboundWeChat(cfg, msg({
+    text: "不对，再查一下",
+    quotedMessage: { messageId: "7400000000009", text: "口径已修正", fromBot: true },
+  }))
+  assert.equal(quoteBot.text, "【引用 bot】口径已修正\n不对，再查一下")
+  // 新客户端只给 id 且缓存未命中（重启后）：text/title 都空 → 只转发正文，不造假引用
+  const idOnly = classifyInboundWeChat(cfg, msg({
+    text: "这条是回复",
+    quotedMessage: { messageId: "7400000000099" },
+  }))
+  assert.equal(idOnly.text, "这条是回复")
+  // 旧客户端 title 摘要回落
+  const titleOnly = classifyInboundWeChat(cfg, msg({
+    text: "看这个",
+    quotedMessage: { title: "[图片]" },
+  }))
+  assert.equal(titleOnly.text, "【引用 对方】[图片]\n看这个")
+})
+
 function tmpCtx() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-wechat-"))
   const stateFile = path.join(dir, "state.json")

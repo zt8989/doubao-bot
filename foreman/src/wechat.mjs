@@ -28,27 +28,40 @@ const IMAGE_EXT_BY_MIME = {
 
 // 入站分类（纯函数，供 Gateway 与测试共用）：微信只有私聊（iLink 不支持群），规则 =
 // 必须带 userId + messageId（去重与回复都靠它）、只收文本/图片、私聊白名单（留空放行）。
-// msg 是归一后的 SDK IncomingMessage 字段子集：{ messageId, userId, text, type, imageCount }。
+// msg 是归一后的 SDK IncomingMessage 字段子集：{ messageId, userId, text, type, imageCount, quotedMessage }。
+// 带引用的消息把被引内容拼进正文（「【引用】…」前缀），router 才能看见指代对象——
+// SDK 的 msg.text 只含新消息正文，quotedMessage 是独立字段。
+
+// 引用块正文：text 优先（新客户端只给 id 时由 SDK 消息缓存回填），回落 title（旧客户端的摘要行）。
+function quotedLine(q = {}) {
+  const body = String(q.text ?? q.title ?? "").trim()
+  if (!body) return ""
+  const from = q.fromBot ? "bot" : "对方"
+  return `【引用 ${from}】${body}`
+}
+
 export function classifyInboundWeChat(cfg, msg = {}) {
   const userId = String(msg.userId ?? "").trim()
   const messageId = String(msg.messageId ?? "").trim()
   const type = String(msg.type ?? "text")
-  const text = String(msg.text ?? "").trim()
   const imageCount = Number(msg.imageCount ?? (Array.isArray(msg.images) ? msg.images.length : 0))
   const deny = (reason) => ({ accept: false, reason, messageId, userId })
 
   if (!messageId) return deny("缺 messageId（去重与幂等要用）")
   if (!userId) return deny("缺 userId（没有回复目标）")
+  // allowUsers 留空 = 放行所有私聊（单管理员自用默认）；配了就只放名单内。
+  if (cfg.allowUsers.length && !cfg.allowUsers.includes(userId)) {
+    return deny("私聊发送者不在 wechat.allowUsers 白名单")
+  }
+  const quote = quotedLine(msg.quotedMessage)
+  const body = String(msg.text ?? "").trim()
+  const text = quote ? `${quote}\n${body}` : body
   if (type === "text") {
     if (!text) return deny("文本消息没有正文")
   } else if (type === "image") {
     if (!imageCount) return deny("图片消息没有图片内容")
   } else {
     return deny(`暂只收文本或图片消息（收到 ${type || "未知类型"}）`)
-  }
-  // allowUsers 留空 = 放行所有私聊（单管理员自用默认）；配了就只放名单内。
-  if (cfg.allowUsers.length && !cfg.allowUsers.includes(userId)) {
-    return deny("私聊发送者不在 wechat.allowUsers 白名单")
   }
   return {
     accept: true,
