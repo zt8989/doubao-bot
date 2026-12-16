@@ -19,11 +19,11 @@ function agentProtocol() {
     "",
     "你只编排不执行：编码、审查与调研一律在 foreman 开的独立工作会话里进行——yolo 权限开工顺滑、工作目录随会话就位、收工结论自动回投你的收件箱，你在本会话专注分诊、派单、汇总与回话：",
     "",
-    "1. 任务包先写成文件（绝对路径）：工单键与链接、正文与验收标准、涉及工程及基线——含各工程 worktree 绝对路径与工作分支、补充约束；审查会话的则给 PR 列表与测试报告；调研会话的写清要回答的问题、线索（工单/PR/图片等素材的文件路径）与详略要求。",
-    `2. 开编码会话：\`foreman session open --role coder --issue <owner/repo>#<单号> --repo <worktree 绝对路径> --task-file <任务包绝对路径>\`（coder 岗位提示词：${coder}，foreman 自动装配，工作目录就是 --repo）。`,
+    "1. 任务包先写成文件（绝对路径）：目标与验收标准、涉及工程及 worktree 绝对路径与工作分支、补充约束；审查会话的则给改动范围与测试报告；调研会话的写清要回答的问题、线索（图片等素材的文件路径）与详略要求。",
+    `2. 开编码会话：\`foreman session open --role coder --repo <worktree 绝对路径> --task-file <任务包绝对路径>\`（coder 岗位提示词：${coder}，foreman 自动装配，工作目录就是 --repo）。`,
     `3. 开审查会话：同上把 --role 换成 reviewer（reviewer 岗位提示词：${reviewer}）；审查只读，不需要 worktree——用 --cwd 指到仓库主目录（或任一现成目录）即可。`,
     `4. 开调研会话：同上把 --role 换成 researcher（researcher 岗位提示词：${researcher}，只读调研不改码；结论收工自动回投）。`,
-    `5. 开验收会话：sit 合并后用 --role acceptance 跑全量测试（acceptance 岗位提示词：${acceptance}，--cwd 指 sit 所在主仓目录）。它是唯一允许跑全量的岗位；同一时刻至多一个验收会话，多个合并排队串行，验收全绿后才能 clean 关单。`,
+    `5. 开验收会话：用 --role acceptance 跑全量测试（acceptance 岗位提示词：${acceptance}，--cwd 指待验收代码所在主仓目录）。它是唯一允许跑全量的岗位；同一时刻至多一个验收会话，多次验收排队串行。`,
     "6. 会话收工时你会收到【工作会话状态变化】连同结论原文：结论一律进 Inbox、投给该会话的发起方——你开的会话（如 coordinator）投给你，coordinator 下属会话投给 coordinator 由它汇总（定时轮询兜底；task report 主动回投已取消，同一轮结论只到一份）。等待结论期间优先响应新任务与用户消息。",
     "7. 修复循环：审查有阻断时，把审查 JSON 原文用 `foreman steer <会话名> --text \"<审查意见>\"` 续给原编码会话逐项修复；修完再开新的审查会话复审。验收有失败时同理，把验收报告续给原编码会话修复，修完重开验收会话复跑全量。",
     "8. 同一工单全程复用同一条编码会话（用 steer 续说保持上下文），结论链路完整可追溯。",
@@ -39,9 +39,9 @@ function stamp(date) {
 export async function inspectionSnapshot() {
   return [
     "本轮先执行 `foreman tasks --json`，只使用这次 sessions 树与 summary 的实时结果，不沿用此前轮次的数据或清单。节点 state 是会话 running/idle/gone/unknown，issueState 仅作归属、容量和清理元数据。状态处理由你决策，不机械重派。",
-    "分别统计：未收口 X=summary.unresolvedIssues（合计上限 2，handed 占槽）；真实运行 N=编码节点 state=running，工单号取节点 issueKey，编排/router 不算编码执行；PR 待验收/合并 P=summary.prOpenIssues。8/2 不是 8 个正在运行，unknown 不得猜测。满额禁止 run/pickup/hand/orch start/dispatch；dry-run 仅看候选优先级。",
-    "已收口仅指 issueState=done/cleaned，不代表工作区或会话已清理。clean --all 只对终态做幂等检查，working/pr-open/failed 等非终态不得清理；cleaned/keys 是候选数，不是实际清理数。无 notes 删除或归档证据时只报“终态清理检查完成，未误清理非终态任务”。",
-    "汇报仅写：在飞 X/2（其中 PR 待验收/合并 P 个）、真实运行 N 个及工单号、本轮状态变化/实际动作、异常；无变化用一句话，不复述历史清单和规则。",
+    "分别统计：在跑会话 N=编码节点 state=running（编排/router 不算编码执行），unknown 不得猜测。",
+    "状态处理由你决策，不机械重派；需要归档/收尾时按会话名或 convId 调 foreman session archive 或 task close。",
+    "汇报仅写：真实运行 N 个及页面/会话名、本轮状态变化/实际动作、异常；无变化用一句话，不复述历史清单和规则。",
   ].join("\n")
 }
 

@@ -593,22 +593,6 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
         })
       }
 
-      if (pathname === "/api/complete") {
-        // 手动完成：只补“远端已合并、账本未收尾”，是否允许由服务层核对 PR 状态。
-        if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" })
-        if (!onRpc) return sendJson(res, 501, { ok: false, error: "rpc_not_enabled" })
-        let body
-        try {
-          body = await readBody(req)
-        } catch (e) {
-          return sendJson(res, 400, { ok: false, error: e.code || "bad_request", message: e.message })
-        }
-        const repo = String(body.repo ?? "").trim()
-        const number = Number(body.number ?? 0)
-        if (!repo || !number) return sendJson(res, 400, { ok: false, error: "bad-request", message: "需要 repo / number" })
-        const r = await onRpc({ id: `http-${Date.now()}`, cmd: "issue complete", repo, number })
-        return sendJson(res, r?.ok === false ? 409 : 200, r)
-      }
 
       if (pathname === "/api/schedules") {
         const workHours = () => ctx.workHours?.() ?? {
@@ -674,67 +658,10 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
         }
       }
 
-      if (pathname === "/api/candidates") {
-        // 首页「待分配任务」：open + 接单标签、账本里还没处理过的单。只读，不派活。
-        if (typeof ctx.candidates !== "function") return sendJson(res, 501, { ok: false, error: "candidates_not_supported" })
-        const r = await ctx.candidates({ refresh: url.searchParams.get("refresh") === "1" })
-        return sendJson(res, 200, r)
-      }
 
-      if (pathname === "/api/pick") {
-        // 手动接单：只派页面点中的那一条，不看自动接单开关。
-        if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" })
-        if (typeof ctx.pickIssue !== "function") return sendJson(res, 501, { ok: false, error: "pick_not_supported" })
-        let body
-        try {
-          body = await readBody(req)
-        } catch (e) {
-          return sendJson(res, 400, { ok: false, error: e.code || "bad_request", message: e.message })
-        }
-        const r = await ctx.pickIssue({ repo: body?.repo, number: body?.number, confirm: Boolean(body?.confirm) })
-        // assignee-mismatch = 接单闸门要求二次确认：409 + 原 error 原样回，前端弹确认框带 confirm 重发。
-        const conflict = new Set(["already-handled", "already-handed", "running", "node-paused", "locked", "assignee-mismatch"])
-        return sendJson(res, r?.ok ? 200 : conflict.has(r?.error) ? 409 : 400, r)
-      }
 
-      if (pathname === "/api/pickup") {
-        if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" })
-        if (typeof ctx.pickup !== "function") return sendJson(res, 501, { ok: false, error: "pickup_not_supported" })
-        const r = await ctx.pickup()
-        return sendJson(res, 200, { ok: r?.ok !== false, pickup: r })
-      }
 
-      if (pathname === "/api/sync") {
-        if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" })
-        const r = await ctx.prPoll()
-        return sendJson(res, r?.ok === false ? 500 : 200, { ok: r?.ok !== false, sync: r, snapshot: await snapshotNow() })
-      }
 
-      if (pathname === "/api/teleagent/target") {
-        // teleagent 心跳目标：合并目标巡检（mergewatch）按最近一次合并的 base 分支写入，
-        // 油猴脚本倒计时到点时来拉（loopback 免 token，GM_xmlhttpRequest 无 CORS 约束）。
-        // POST = 手动覆盖（调试用），下次合并扫描会照常覆写。
-        if (!ctx.inbox || typeof ctx.inbox.scheduleSetting !== "function") {
-          return sendJson(res, 501, { ok: false, error: "inbox_not_supported" })
-        }
-        if (req.method === "GET") {
-          const row = ctx.inbox.scheduleSetting("teleagentTarget") ?? null
-          return sendJson(res, 200, { ok: true, target: row?.target ?? null, ...(row ?? {}) })
-        }
-        if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" })
-        let body
-        try {
-          body = await readBody(req)
-        } catch (e) {
-          return sendJson(res, 400, { ok: false, error: e.code || "bad_request", message: e.message })
-        }
-        const target = String(body?.target ?? "").trim().toLowerCase()
-        if (target !== "hotfix" && target !== "sit") {
-          return sendJson(res, 400, { ok: false, error: "bad_target", message: "target 只能是 hotfix 或 sit" })
-        }
-        ctx.inbox.saveScheduleSetting("teleagentTarget", { target, manual: true, at: new Date().toISOString() })
-        return sendJson(res, 200, { ok: true, target })
-      }
 
       // 控制台前端：Vite 产物（console/dist，`npm run build:console`）。
       // assets 文件名带 hash → 长缓存；页面本身不缓存。

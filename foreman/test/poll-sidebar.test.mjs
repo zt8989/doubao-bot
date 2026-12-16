@@ -269,39 +269,6 @@ test("gone 之后又出现在侧边栏：清 gone 并重新判一轮", async () 
   }
 })
 
-test("PR 已合并（会话已归档）：不再给编排会话补一条结论通知，但 notify 节点照样落痕", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-poll-archived-"))
-  try {
-    const cfg = { stateFile: path.join(dir, "state.json"),
-      taskUpdateBatchMs: 0, notify: { enabled: true, session: "boss", events: ["done"] }, deliver: { mode: "existing" } }
-    const book = new Book(cfg.stateFile)
-    book.setWatch({ target: "conv-a", name: "w", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "boss" })
-    book.setIssue("demo/demo#1", { state: "done", pr: 12 })
-    book.markMergeAsked("demo/demo#12", { pr: 12, status: "merged" })
-    const events = []
-    const calls = { notified: 0 }
-    const ctx = {
-      cfg,
-      state: { polling: false, watchers: new Map(), dwsErrors: 0, notifiedCount: 0 },
-      log: () => {},
-      gitea: {},
-      engine: { lifecycle: { emit: async (e, p) => events.push([e, p.kind]) }, emit: async () => {} },
-      session: {
-        runningMap: async () => ({ "conv-a": { running: false, title: "w" } }),
-        status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
-        info: async () => ({ lastReply: '<RESULT>{"status":"done","pr":12}</RESULT>' }),
-        notify: async () => { calls.notified++ },
-      },
-    }
-    const r = await pollOnce(ctx)
-    assert.equal(r.notified, 0, "已合并归档的单不再通知编排会话")
-    assert.equal(calls.notified, 0)
-    assert.deepEqual(events, [["notice.delivered", "archived-skip"]], "notify 节点落一次「跳过」的痕，别一直挂待跑")
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 test("普通最终回复：只入 Inbox，由 Worker 投给编排，不拼整段对话、不判失败", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-poll-final-reply-"))
   let inbox
@@ -411,54 +378,6 @@ test("Worker queue 失败：事件留在 Inbox，任务不 idle；重试成功�
 
 // ---- 收工前置校验（工单 #10）：缺 PR 不许静默收工 ----
 
-test("缺 PR 的收工降级为「未完成」投递，附缺失项；送达后同样休眠等续跑", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-poll-no-pr-"))
-  let inbox
-  try {
-    const cfg = {
-      stateFile: path.join(dir, "state.json"),
-      taskUpdateBatchMs: 0,
-      notify: { enabled: true, session: "boss", events: ["done"] },
-      deliver: { mode: "existing" },
-    }
-    const book = new Book(cfg.stateFile)
-    book.setWatch({ target: "conv-a", name: "coder", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "boss" })
-    book.setIssue("demo/demo#1", { state: "working", orchestrator: "conv-orch" })
-    const queued = []
-    inbox = new InboxStore(new DatabaseSync(path.join(dir, "console.db")))
-    const ctx = {
-      cfg, book, inbox,
-      state: { polling: false, watchers: new Map(), dwsErrors: 0, notifiedCount: 0 },
-      log: () => {},
-      gitea: {},
-      session: {
-        runningMap: async () => ({ "conv-a": { running: false, title: "coder" } }),
-        status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
-        info: async () => ({ lastReply: "改完了。" }),
-        queue: async (target, text) => { queued.push({ target, text }) },
-      },
-    }
-    const worker = new AgentWorker({ store: inbox, retryMs: 0, handlers: { "task.update": async (batch) => {
-      for (const event of batch) await deliverTaskUpdate(ctx, event)
-    } } })
-
-    const r = await pollOnce(ctx)
-    assert.equal(r.unfinished, 1, "降级要计数，方便巡检一眼看到")
-    await worker.runOnce()
-    assert.equal(queued.length, 1)
-    assert.match(queued[0].text, /状态：unfinished/)
-    assert.match(queued[0].text, /缺失项：/)
-    assert.match(queued[0].text, /还没有任何 PR/)
-    assert.doesNotMatch(queued[0].text, /不要按收工推进/, "指导性套话不再进通知")
-    assert.match(queued[0].text, /改完了。/, "半途停下的会话也要把最后的话带给路由")
-    const led = new Book(cfg.stateFile).notified["conv-a"]
-    assert.equal(led.idle, true, "未完成投递同样休眠：等续跑 steer 唤醒，不重复投")
-  } finally {
-    inbox.close?.()
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 test("结论真值走会话库：finalReply 优先于载体 lastReply；没有该能力的载体照旧", async () => {
   const { ctx, dir, drain, inbox } = mkCtx({
     runningMap: async () => ({ "conv-a": { running: false, title: "w" } }),
@@ -479,44 +398,3 @@ test("结论真值走会话库：finalReply 优先于载体 lastReply；没有�
   }
 })
 
-test("reviewer 会话不开 PR：watch.role=reviewer 豁免收工校验", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-poll-reviewer-"))
-  let inbox
-  try {
-    const cfg = {
-      stateFile: path.join(dir, "state.json"),
-      taskUpdateBatchMs: 0,
-      notify: { enabled: true, session: "boss", events: ["done"] },
-      deliver: { mode: "existing" },
-    }
-    const book = new Book(cfg.stateFile)
-    book.setWatch({ target: "conv-a", name: "reviewer", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "boss", role: "reviewer" })
-    book.setIssue("demo/demo#1", { state: "pr-open", orchestrator: "conv-orch" })
-    const queued = []
-    inbox = new InboxStore(new DatabaseSync(path.join(dir, "console.db")))
-    const ctx = {
-      cfg, book, inbox,
-      state: { polling: false, watchers: new Map(), dwsErrors: 0, notifiedCount: 0 },
-      log: () => {},
-      gitea: {},
-      session: {
-        runningMap: async () => ({ "conv-a": { running: false, title: "reviewer" } }),
-        status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
-        info: async () => ({ lastReply: '{"conclusion":"non_blocking","issues":[]}' }),
-        queue: async (target, text) => { queued.push({ target, text }) },
-      },
-    }
-    const worker = new AgentWorker({ store: inbox, retryMs: 0, handlers: { "task.update": async (batch) => {
-      for (const event of batch) await deliverTaskUpdate(ctx, event)
-    } } })
-
-    await pollOnce(ctx)
-    await worker.runOnce()
-    assert.equal(queued.length, 1)
-    assert.match(queued[0].text, /状态：finished/, "reviewer 不开 PR，照常按收工投递")
-    assert.doesNotMatch(queued[0].text, /缺失项/)
-  } finally {
-    inbox.close?.()
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})

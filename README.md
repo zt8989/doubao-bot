@@ -5,7 +5,7 @@
 | 命令 | 目录 | 管什么 |
 | --- | --- | --- |
 | `dws` | `dws/` | 豆包会话：开会话、发指令、看状态、取对话、续说、打断、归档 |
-| `foreman` | `foreman/` | 接单编排：gitea 读工单 → herdr 开 worktree → dws 派活 → 验收 → push/开 PR |
+| `foreman` | `foreman/` | 会话编排与常驻服务：工作会话/steer/归档、task 账本、外发与 IM 通道（gitea 工单/PR 集成已移除） |
 | `gitea` | `gitea/` | 内网 Gitea 读写（REST API，令牌 `~/.foreman/gitea-token`） |
 
 ```
@@ -18,7 +18,7 @@ doubao-bot/
 └── package.json          # 只有 test / link:adapter 两个脚本，不放任何 CLI
 ```
 
-技能与链路的对应：`dws` 只管会话、`gitea` 只管工单读写、`foreman` 管串联（选单→worktree→派活→验收→PR→通知调用方）。
+技能与链路的对应：`dws` 只管会话、`foreman` 管会话编排/任务/外发（`gitea` 技能仍在，foreman 不再调用它）。
 
 三个工具互不代偿：dws 不碰工单和 PR，gitea 不碰豆包会话，herdr 只管 worktree，
 串联只发生在 `foreman` 里。

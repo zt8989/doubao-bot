@@ -599,100 +599,10 @@ class FmTasks extends LitElement {
     summary: { attribute: false },
     isToday: { type: Boolean },
     scope: { type: String },
-    // tab：today（今日/某天已分配）| pending（待分配，可点接单）
-    tab: { type: String },
-    candidates: { attribute: false },
-    candInfo: { attribute: false },
-    candBusy: { type: String },
-    candError: { type: String },
-    candNote: { type: String },
-    completeBusy: { type: String },
-    completeNote: { type: String },
-    completeError: { type: String },
     page: { type: Number },
-    candidatePage: { type: Number },
   }
   createRenderRoot() {
     return this
-  }
-  // 待分配：全部 open 工单，只做账本去重；标签原样展示，过滤规则仍只作用于自动巡检。
-  pendingView() {
-    const items = this.candidates || []
-    const paged = pageSlice(items, this.candidatePage)
-    const info = this.candInfo || {}
-    const cap = info.capacity || {}
-    const busy = this.candBusy || ""
-    const BUCKET = {
-      mine: ["done", "我的"],
-      unassigned: ["working", "无人认领"],
-      others: ["self", "他人认领"],
-    }
-    const note = this.candError
-      ? html`<div class="panel-note is-error">${this.candError}</div>`
-      : this.candNote
-        ? html`<div class="panel-note is-ok">${this.candNote}</div>`
-        : ""
-    if (!items.length) {
-      return html`${note}
-        <div class="empty">
-          <div class="empty-title">${busy === "loading" ? "正在拉待分配队列…" : "队列里没有待分配的任务"}</div>
-          <div class="empty-sub">列出配置仓库里所有 open 工单；账本里已处理、在跑、已交编排的自动排除</div>
-        </div>`
-    }
-    return html`${note}
-      <div class="table-wrap">
-        <table class="tasks">
-          <thead>
-            <tr>
-              <th class="col-id">工单</th>
-              <th>标题</th>
-              <th>标签</th>
-              <th class="col-state">归属</th>
-              <th class="col-branch">作者</th>
-              <th class="col-time">创建</th>
-              <th class="col-detail">接单</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${paged.rows.map((c) => {
-              const key = `${c.repo}#${c.number}`
-              const [cls, label] = BUCKET[c.bucket] || ["self", "他人认领"]
-              const labels = (Array.isArray(c.labels) ? c.labels : [])
-                .map((tag) => String(typeof tag === "string" ? tag : tag?.name ?? "").trim())
-                .filter(Boolean)
-              return html`
-                <tr>
-                  <td class="id-cell">
-                    <a class="id-link" href=${c.url} target="_blank" rel="noopener"
-                      ><span class="repo">${c.repo}#</span><span>${c.number}</span></a>
-                  </td>
-                  <td class="title-cell" title=${c.title || ""}>${c.title || "（无标题）"}</td>
-                  <td class="labels-cell">
-                    ${labels.length
-                      ? html`<div class="candidate-labels" aria-label="工单标签">
-                          ${labels.map((tag) => html`<span class=${"candidate-label" + (tag === "ready-for-agent" ? " is-ready" : "")}>${tag}</span>`)}
-                        </div>`
-                      : "—"}
-                  </td>
-                  <td><span class=${"badge " + cls}>${label}</span></td>
-                  <td class="branch-cell" title=${c.author || ""}>${c.author || "—"}</td>
-                  <td class="time-cell">${stampText(c.createdAt) || "—"}</td>
-                  <td class="detail-cell">
-                    <button class="ghost" ?disabled=${busy === key} @click=${() => emit(this, "candidate-pick", { repo: c.repo, number: c.number })}>
-                      ${busy === key ? "接单中…" : "接单"}
-                    </button>
-                  </td>
-                </tr>`
-            })}
-          </tbody>
-        </table>
-      </div>
-      <fm-pagination scope="candidates" .page=${paged.page} .total=${paged.total} .pageSize=${PAGE_SIZE}></fm-pagination>
-      <div class="panel-foot pagination-note">
-        ${(info.total || items.length) > items.length
-          ? `共 ${info.total} 条待分配 · 按「我的 → 无人认领 → 他人认领」只显示前 ${items.length} 条 · `
-          : ""}在跑 ${cap.inflight ?? 0}/${cap.maxRunning ?? "?"} · 手动接单不看自动接单开关 · 带 needs-info 类标签的走决策单（不监听）
-      </div>`
   }
   sessionTask(node) {
     return (this.tasks || []).find((t) => t.key === node.issueKey) || null
@@ -714,16 +624,6 @@ class FmTasks extends LitElement {
         <td class="branch-cell" title=${issueKeys.join(", ")}>${issueKeys.length ? issueKeys.join(", ") : "—"}</td>
         <td>${node.issueState ? html`<span class=${"badge " + node.issueState}>${STATE_LABEL[node.issueState] || node.issueState}</span>` : "—"}</td>
         <td class="branch-cell">${node.prKey ? `${node.prKey} · ${node.prMerged ? "已合并" : "待合并"}` : "—"}</td>
-        <td class="detail-cell">
-          ${task && task.state === "pr-open"
-            ? html`<button
-                class="ghost session-complete"
-                title="核对远端 PR 已合并后，将工单置为已完成并执行既有清理"
-                ?disabled=${this.completeBusy !== ""}
-                @click=${() => emit(this, "task-complete", { repo: task.repo, number: task.number })}
-              >${this.completeBusy === detailKey ? "完成中…" : "手动完成"}</button>`
-            : "—"}
-        </td>
       </tr>
       ${(node.children || []).map((child, index, children) =>
         this.sessionRow(child, depth + 1, index === children.length - 1 ? "└─ " : "├─ "))}`
@@ -759,39 +659,17 @@ class FmTasks extends LitElement {
     const summary = this.summary || {}
     const paged = pageSlice(rows, this.page)
     const scope = this.scope || "今日"
-    const tab = this.tab === "pending" ? "pending" : "today"
-    const pending = (this.candidates || []).length
     return html`
       <section class="panel">
         <div class="panel-head">
           <h2>Tasks</h2>
-          <div class="tabs" role="tablist">
-            <button
-              class=${"tab" + (tab === "today" ? " is-active" : "")}
-              role="tab"
-              aria-selected=${tab === "today" ? "true" : "false"}
-              @click=${() => emit(this, "task-tab", { tab: "today" })}
-            >${scope}任务</button>
-            <button
-              class=${"tab" + (tab === "pending" ? " is-active" : "")}
-              role="tab"
-              aria-selected=${tab === "pending" ? "true" : "false"}
-              @click=${() => emit(this, "task-tab", { tab: "pending" })}
-            >待分配任务${pending ? ` ${pending}` : ""}</button>
-          </div>
           <div class="panel-side">
-            ${tab === "pending"
-              ? html`<button class="ghost" ?disabled=${this.candBusy === "loading"} @click=${() => emit(this, "candidates-refresh")}>
-                  ${this.candBusy === "loading" ? "刷新中…" : "刷新"}
-                </button>`
-              : html`<span class="hint">${sessionMode
-                  ? `${summary.sessions ?? 0} 会话 · 真实运行 ${summary.runningWorkers ?? 0} · 未收口 ${summary.unresolvedIssues ?? 0}`
-                  : rows.length ? `${rows.length} 条` : "暂无"}</span>`}
+            <span class="hint">${sessionMode
+              ? `${summary.sessions ?? 0} 会话 · 真实运行 ${summary.runningWorkers ?? 0} · 未收口 ${summary.unresolvedIssues ?? 0}`
+              : rows.length ? `${rows.length} 条` : "暂无"}</span>
           </div>
         </div>
-        ${tab === "today" && this.completeError ? html`<div class="note error" role="alert">${this.completeError}</div>` : ""}
-        ${tab === "today" && this.completeNote ? html`<div class="note" role="status">${this.completeNote}</div>` : ""}
-        ${tab === "pending" ? this.pendingView() : sessionMode ? this.sessionsView() : rows.length
+        ${sessionMode ? this.sessionsView() : rows.length
           ? html`
               <div class="table-wrap">
                 <table class="tasks">
@@ -807,7 +685,6 @@ class FmTasks extends LitElement {
                   </thead>
                   <tbody>
                     ${paged.rows.map((t) => {
-                      const key = `${t.repo}#${t.number}`
                       return html`
                         <tr>
                           <td class="id-cell">
@@ -821,17 +698,6 @@ class FmTasks extends LitElement {
                           <td class="branch-cell" title=${t.branch || ""}>${t.branch || "—"}</td>
                           <td class="try-cell">${t.attempts ? `#${t.attempts}` : "—"}</td>
                           <td class="time-cell">${t.updatedAtClock || "—"}</td>
-                          <td class="detail-cell">
-                            ${t.state === "pr-open"
-                              ? html`<button
-                                  class="ghost"
-                                  style="margin-left: 6px"
-                                  title="核对远端 PR 已合并后，将工单置为已完成并执行既有清理"
-                                  ?disabled=${this.completeBusy !== ""}
-                                  @click=${() => emit(this, "task-complete", { repo: t.repo, number: t.number })}
-                                >${this.completeBusy === key ? "完成中…" : "手动完成"}</button>`
-                              : "—"}
-                          </td>
                         </tr>`
                     })}
                   </tbody>
@@ -841,7 +707,6 @@ class FmTasks extends LitElement {
           : html`
               <div class="empty">
                 <div class="empty-title">今天还没有分配到任务</div>
-                <div class="empty-sub">foreman run 派活后会出现在这里</div>
               </div>`}
       </section>`
   }
@@ -1900,17 +1765,7 @@ class FmConsole extends LitElement {
     outboxBusy: { type: String },
     inboxError: { type: String },
     outboxError: { type: String },
-    taskTab: { type: String },
     taskPage: { type: Number },
-    candidatePage: { type: Number },
-    candidates: { attribute: false },
-    candInfo: { attribute: false },
-    candBusy: { type: String },
-    candError: { type: String },
-    candNote: { type: String },
-    completeBusy: { type: String },
-    completeNote: { type: String },
-    completeError: { type: String },
     opFilter: { type: String },
     opPage: { type: Number },
     agentSessions: { attribute: false },
@@ -1984,18 +1839,7 @@ class FmConsole extends LitElement {
     // 执行载体（noop | dws | zcode）：顶栏切换，写回配置并热生效。
     this.agent = ""
     this.agentBusy = false
-    // 分配任务卡片的两页：today（已分配）/ pending（待分配，可点接单）
-    this.taskTab = "today"
     this.taskPage = 1
-    this.candidatePage = 1
-    this.candidates = []
-    this.candInfo = null
-    this.candBusy = ""
-    this.candError = ""
-    this.candNote = ""
-    this.completeBusy = ""
-    this.completeNote = ""
-    this.completeError = ""
     this.opFilter = "all"
     this.opPage = 1
     this.schedBusy = ""
@@ -2094,8 +1938,6 @@ class FmConsole extends LitElement {
         this.loadQueue(scope)
       } else if (scope === "tasks") {
         this.taskPage = Math.max(1, Number(page) || 1)
-      } else if (scope === "candidates") {
-        this.candidatePage = Math.max(1, Number(page) || 1)
       } else if (scope === "operations") {
         this.opPage = Math.max(1, Number(page) || 1)
       }
@@ -2110,22 +1952,6 @@ class FmConsole extends LitElement {
     this.addEventListener("queue-filter", this._onQueueFilter)
     this.addEventListener("queue-refresh", this._onQueueRefresh)
     this.addEventListener("page-set", this._onPage)
-    this._onTaskTab = (e) => {
-      const tab = e.detail.tab === "pending" ? "pending" : "today"
-      if (this.taskTab === tab) return
-      this.taskTab = tab
-      this.taskPage = 1
-      this.candidatePage = 1
-      if (tab === "pending") this.loadCandidates()
-    }
-    this._onCandRefresh = () => this.loadCandidates({ refresh: true })
-    this._onCandidatePick = (e) => this.pickCandidate(e.detail)
-    this._onTaskComplete = (e) => this.completeTask(e.detail)
-    this.addEventListener("task-tab", this._onTaskTab)
-    this.addEventListener("candidates-refresh", this._onCandRefresh)
-    this.addEventListener("candidate-pick", this._onCandidatePick)
-    this.addEventListener("task-complete", this._onTaskComplete)
-
     // Chat ↔ 顶栏桥接：fm-chat 把 running/pending/loading 冒泡上来，fm-head 的「刷新」按钮再回派给 fm-chat。
     this._onChatState = (e) => {
       this.chatState = { ...(e.detail || {}) }
@@ -2139,7 +1965,6 @@ class FmConsole extends LitElement {
 
     this._onFocus = () => {
       this.load()
-      if (this.taskTab === "pending") this.loadCandidates()
       if (this.view === "inbox" || this.view === "outbox") this.loadQueue(this.view)
       if (this.view === "schedules") this.loadSchedules()
       if (this.view === "operations") this.loadOperations()
@@ -2184,10 +2009,6 @@ class FmConsole extends LitElement {
     this.removeEventListener("queue-filter", this._onQueueFilter)
     this.removeEventListener("queue-refresh", this._onQueueRefresh)
     this.removeEventListener("page-set", this._onPage)
-    this.removeEventListener("task-tab", this._onTaskTab)
-    this.removeEventListener("candidates-refresh", this._onCandRefresh)
-    this.removeEventListener("candidate-pick", this._onCandidatePick)
-    this.removeEventListener("task-complete", this._onTaskComplete)
     this.removeEventListener("chat-state", this._onChatState)
     this.removeEventListener("chat-refresh", this._onChatRefresh)
     super.disconnectedCallback()
@@ -2247,87 +2068,6 @@ class FmConsole extends LitElement {
       this.error = `服务 · 拿不到数据（${e.message}）`
     }
   }
-
-  // 待分配队列：只读接口，服务端带 45s 缓存，点「刷新」才强拉。
-  async loadCandidates({ refresh = false } = {}) {
-    if (this.candBusy === "loading") return
-    this.candBusy = "loading"
-    try {
-      const res = await fetch(`/api/candidates${refresh ? "?refresh=1" : ""}`, { cache: "no-store" })
-      const body = await res.json()
-      if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`)
-      this.candidates = body.items || []
-      this.candInfo = body
-      this.candError = (body.errors || []).length
-        ? `有仓库拉不到工单：${body.errors.map((e) => `${e.repo}（${e.message}）`).join("；")}`
-        : ""
-    } catch (e) {
-      this.candError = `拿不到待分配队列：${e.message}`
-    } finally {
-      this.candBusy = ""
-    }
-  }
-
-  // 手动接单：只派这一条。派完立刻刷新今日任务与队列，让结果当场可见。
-  // 接单闸门：单子没指派给自己时服务回 assignee-mismatch——弹确认框，用户同意后带 confirm 重发。
-  async pickCandidate({ repo, number, confirm = false } = {}) {
-    const key = `${repo}#${number}`
-    if (!repo || !number || this.candBusy) return
-    this.candBusy = key
-    this.candError = ""
-    this.candNote = ""
-    try {
-      const res = await fetch("/api/pick", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ repo, number, confirm }),
-      })
-      const body = await res.json()
-      if (!res.ok || body.ok === false) {
-        if (body.error === "assignee-mismatch" && !confirm
-          && typeof window.confirm === "function"
-          && window.confirm(`${body.message || "这张单没有指派给你"}\n\n确认要接下这张单吗？`)) {
-          this.candBusy = ""
-          return this.pickCandidate({ repo, number, confirm: true })
-        }
-        throw new Error(body.message || `HTTP ${res.status}`)
-      }
-      this.candError = ""
-      this.candNote = body.decision
-        ? `已接下 ${key}（决策单）：换了一套提示词让 agent 自己判断要不要做，不登记监听`
-        : `已接下 ${key}，工作会话已开`
-      await Promise.all([this.load(), this.loadCandidates({ refresh: true })])
-    } catch (e) {
-      this.candError = `接单失败（${key}）：${e.message}`
-    } finally {
-      this.candBusy = ""
-    }
-  }
-
-  // 手动完成：服务核对 PR 已 merged 后走原有关单、工作区清理和监听清理。
-  async completeTask({ repo, number } = {}) {
-    const key = `${repo}#${number}`
-    if (!repo || !number || this.completeBusy) return
-    this.completeBusy = key
-    this.completeNote = ""
-    this.completeError = ""
-    try {
-      const res = await fetch("/api/complete", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ repo, number }),
-      })
-      const body = await res.json()
-      if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`)
-      this.completeNote = body.skipped === "already-done" ? `${key} 已经是已完成状态` : `${key} 已按远端合并结果完成收尾`
-      await Promise.all([this.load(), this.loadOperations()])
-    } catch (e) {
-      this.completeError = `手动完成失败（${key}）：${e.message}`
-    } finally {
-      this.completeBusy = ""
-    }
-  }
-
 
   async loadQueue(kind) {
     const queue = kind === "outbox" ? "outbox" : "inbox"
@@ -2720,17 +2460,7 @@ class FmConsole extends LitElement {
                 .summary=${this.data.summary}
                 .isToday=${this.data.isToday !== false}
                 .scope=${this.data.isToday === false ? this.data.day : "今日"}
-                .tab=${this.taskTab}
                 .page=${this.taskPage}
-                .candidatePage=${this.candidatePage}
-                .candidates=${this.candidates}
-                .candInfo=${this.candInfo}
-                .candBusy=${this.candBusy}
-                .candError=${this.candError}
-                .candNote=${this.candNote}
-                .completeBusy=${this.completeBusy}
-                .completeNote=${this.completeNote}
-                .completeError=${this.completeError}
               ></fm-tasks>`
           : html`
               <section class="panel">

@@ -7,7 +7,6 @@ import path from "node:path"
 import { ConsoleStore } from "../src/console.mjs"
 import { startOperation, finishOperation } from "../src/operations.mjs"
 import { startConsoleHttp } from "../src/consolehttp.mjs"
-import { pickupOnce } from "../src/service.mjs"
 
 const tmpdir = () => fs.mkdtempSync(path.join(os.tmpdir(), "fm-ops-"))
 
@@ -45,44 +44,6 @@ test("操作日志 helper：主流程看不到 store 也能跑，写日志不影
     assert.equal(store.operationGet(id).status, "success")
     assert.ok(lines.some((s) => s.includes("投递工单结论")))
     assert.doesNotThrow(() => finishOperation({}, 0, "failed", "不应落库"))
-  } finally {
-    store.close()
-  }
-})
-
-test("pickupOnce：巡检与派单操作落库，run 能拿到 consoleStore 记录单张派单", async () => {
-  const dir = tmpdir()
-  const store = new ConsoleStore(path.join(dir, "console.db"))
-  try {
-    const ctx = {
-      cfg: {
-        stateFile: path.join(dir, "state.json"),
-      taskUpdateBatchMs: 0,
-        pickup: { auto: true, maxPerRound: 1 },
-        workHours: { enabled: false },
-        repos: [],
-      },
-      state: { pickup: { running: false, count: 0 }, watchers: new Map() },
-      dws: {},
-      log: () => {},
-      consoleStore: store,
-    }
-    let seenStore = null
-    const out = await pickupOnce(ctx, {
-      run: async (runCtx) => {
-        seenStore = runCtx.consoleStore
-        const op = startOperation(runCtx, "dispatch", "派单 yyzl/r#8", { key: "yyzl/r#8" })
-        finishOperation(runCtx, op, "success", "已派出")
-        return [{ repo: "yyzl/r", number: 8, state: "dispatched" }]
-      },
-    })
-    assert.equal(out.dispatched, 1)
-    assert.equal(seenStore, store)
-    const rows = store.operations()
-    assert.equal(rows.find((r) => r.action === "dispatch").status, "success")
-    const pickup = rows.find((r) => r.action === "pickup")
-    assert.equal(pickup.status, "success")
-    assert.match(pickup.detail, /派出 1 条/)
   } finally {
     store.close()
   }

@@ -10,14 +10,11 @@ import { InboxStore, ScheduleRunner } from "../src/core/inbox.mjs"
 import { fileURLToPath } from "node:url"
 
 const SERVICE = fileURLToPath(new URL("../src/service.mjs", import.meta.url))
-const MAILFLOW = fileURLToPath(new URL("../src/mailflow.mjs", import.meta.url))
 import { validateCron, nextCronTime } from "../src/core/cron.mjs"
 import { inWorkHours } from "../src/util.mjs"
 import { startConsoleHttp } from "../src/consolehttp.mjs"
 
 const baseCfg = () => ({
-  pickup: { auto: true, me: "233151", labelIds: [5], intervalSeconds: 1800, maxPerRound: 1 },
-  prWatch: { enabled: true, intervalSeconds: 300 },
   router: { enabled: true, intervalSeconds: 60, recreateAfterHours: 24 },
   workHours: { enabled: true, days: [1, 2, 3, 4, 5], start: "08:30", end: "17:30", offUntil: "" },
 })
@@ -33,19 +30,11 @@ function sqliteSchedules() {
   }
 }
 
-test("listSchedules：我的工单扫描与执行会话轮询都是持久脚本任务", () => {
+test("listSchedules：执行会话轮询是持久脚本任务", () => {
   const cfg = baseCfg()
   const rows = listSchedules(cfg)
   // 工作时间窗置顶（2026-12-10 外置纪律：唯一内置项，其余定义外置 ~/.foreman/schedules/）
-  assert.deepEqual(rows.map((r) => r.id), ["workHours", "pickup", "prWatch", "mail", "router", "apiWatch", "mergeWatch"])
-  const pickup = rows.find((r) => r.id === "pickup")
-  assert.equal(pickup.enabled, true)
-  assert.equal(pickup.cron, "*/30 * * * *")
-  assert.equal(pickup.executor, "script")
-  assert.deepEqual(pickup.script, { path: SERVICE, exportName: "pickupPollOnce", args: {} })
-  assert.match(pickup.detail, /指派给 233151/)
-  assert.match(pickup.detail, /ready-for-agent/)
-  assert.match(pickup.detail, /router agent/)
+  assert.deepEqual(rows.map((r) => r.id), ["workHours", "router"])
   const router = rows.find((r) => r.id === "router")
   assert.equal(router.enabled, true)
   assert.equal(router.cron, "* * * * *")
@@ -55,28 +44,8 @@ test("listSchedules：我的工单扫描与执行会话轮询都是持久脚本�
   assert.equal(router.agent, undefined)
   assert.match(router.detail, /代码轮询/)
   assert.match(router.detail, /不定时调用 Agent/)
-  assert.match(router.detail, /不自动接单/)
-  assert.equal(rows.find((r) => r.id === "prWatch").enabled, true)
-  assert.equal(rows.find((r) => r.id === "prWatch").executor, "script")
-  assert.deepEqual(rows.find((r) => r.id === "prWatch").script, { path: SERVICE, exportName: "prPollOnce", args: {} })
-  assert.equal(rows.find((r) => r.id === "prWatch").cron, "*/5 * * * *")
-  // 验收邮件默认关（testers 还是占位符），cron 用 mail.pollSeconds。
-  const mailRow = rows.find((r) => r.id === "mail")
-  assert.equal(mailRow.enabled, false)
-  assert.equal(mailRow.cron, "*/5 * * * *")
-  assert.match(mailRow.detail, /[FM-…]/)
-  assert.deepEqual(mailRow.script, { path: MAILFLOW, exportName: "mailPollOnce", args: {} })
-  assert.equal(rows.some((r) => ["merge", "planner"].includes(r.id)), false)
-  assert.deepEqual(rows.filter((r) => r.runnable).map((r) => r.id), ["pickup", "prWatch", "mail", "router", "apiWatch", "mergeWatch"]) // workHours 不可执行，置顶
+  assert.deepEqual(rows.filter((r) => r.runnable).map((r) => r.id), ["router"]) // workHours 不可执行，置顶
   assert.equal(rows.find((r) => r.id === "workHours").runnable, false)
-  assert.equal(mailRow.runLabel, "立即收信")
-  // 存量接口变更巡检：默认关、默认工作时段 cron、可开关与改 cron、chatIds 不进 DB（只在 config.json）。
-  const apiRow = rows.find((r) => r.id === "apiWatch")
-  assert.equal(apiRow.enabled, false)
-  assert.equal(apiRow.cron, "0 9-18/2 * * 1-5")
-  assert.equal(apiRow.executor, "script")
-  assert.deepEqual(apiRow.script, { path: fileURLToPath(new URL("../src/apiwatch.mjs", import.meta.url)), exportName: "apiWatchOnce", args: {} })
-  assert.equal(apiRow.runLabel, "立即检查")
   const inside = applySchedules(cfg, {})
   assert.equal(inside.find((r) => r.id === "workHours").enabled, true)
 })
@@ -99,47 +68,16 @@ test("applySchedules：router 代码轮询可改 cron 与开关，非法 cron �
   assert.equal(cfg.router.cron, "*/15 8-17 * * 1-5")
   assert.equal(cfg.router.enabled, true, "只改时间不应顺手关闭")
   assert.equal(rows.find((r) => r.id === "router").cron, "*/15 8-17 * * 1-5")
-  applySchedules(cfg, { prWatch: { enabled: false, cron: "0 */2 * * *" } })
-  assert.equal(cfg.prWatch.enabled, false)
-  assert.equal(cfg.prWatch.cron, "0 */2 * * *")
   assert.throws(() => applySchedules(cfg, { router: { cron: "bad" } }), /cron 不合法/)
   assert.equal(cfg.router.cron, "*/15 8-17 * * 1-5")
   assert.throws(() => applySchedules(cfg, { workHours: { cron: "* * * * *" } }), /没有 cron/)
 })
 
-test("applySchedules：存量接口变更巡检可开关与改 cron，chatIds 不被动", () => {
-  const cfg = baseCfg()
-  cfg.apiWatch = { enabled: false, chatIds: ["oc_keep"] }
-  const rows = applySchedules(cfg, { apiWatch: { enabled: true, cron: "0 8 * * *" } })
-  assert.equal(cfg.apiWatch.enabled, true)
-  assert.equal(cfg.apiWatch.cron, "0 8 * * *")
-  assert.deepEqual(cfg.apiWatch.chatIds, ["oc_keep"], "开关只动 enabled/cron，不冲掉群聊 id")
-  assert.equal(rows.find((r) => r.id === "apiWatch").enabled, true)
-  assert.equal(rows.find((r) => r.id === "apiWatch").cron, "0 8 * * *")
-  // 新定义同步进 SQLite，runNow 白名单靠 id 生效由 service 层保证，这里只验 sync 幂等。
-  const { store, save } = sqliteSchedules()
-  save(cfg)
-  const stored = store.schedules().find((s) => s.id === "apiWatch")
-  assert.equal(stored.enabled, true)
-  assert.equal(stored.cron, "0 8 * * *")
-  assert.equal(stored.payload.executor, "script")
-})
-
-test("applySchedules：PR 与代码轮询的脚本路径、参数可编辑并持久化到 SQLite", () => {
+test("applySchedules：代码轮询的脚本路径、参数可编辑并持久化到 SQLite", () => {
   const { store, save } = sqliteSchedules()
   const cfg = baseCfg()
   const rows = applySchedules(cfg, {
-    prWatch: {
-      enabled: true,
-      cron: "*/7 * * * *",
-      script: { path: "scripts/pr-watch.mjs", exportName: "scan", args: { limit: 5, labels: ["ready"] } },
-    },
     router: { script: { path: "scripts/watch.mjs", exportName: "poll", args: { batch: 10 } } },
-  })
-  assert.deepEqual(rows.find((row) => row.id === "prWatch").script, {
-    path: "scripts/pr-watch.mjs",
-    exportName: "scan",
-    args: { limit: 5, labels: ["ready"] },
   })
   assert.deepEqual(rows.find((row) => row.id === "router").script, {
     path: "scripts/watch.mjs",
@@ -149,33 +87,12 @@ test("applySchedules：PR 与代码轮询的脚本路径、参数可编辑并持
 
   save(cfg)
   const persisted = Object.fromEntries(store.schedules().map((row) => [row.id, row]))
-  assert.deepEqual(persisted.prWatch.payload.script, {
-    path: "scripts/pr-watch.mjs",
-    exportName: "scan",
-    args: { limit: 5, labels: ["ready"] },
-  })
-  assert.equal(persisted.prWatch.cron, "*/7 * * * *")
   assert.deepEqual(persisted.router.payload.script, { path: "scripts/watch.mjs", exportName: "poll", args: { batch: 10 } })
   assert.equal(cfg.router.recreateAfterHours, 24, "非调度配置仍留在原配置对象")
 
-  assert.throws(() => applySchedules(cfg, { prWatch: { script: { args: [] } } }), /JSON 对象/)
-  assert.throws(() => applySchedules(cfg, { mail: { script: { path: " " } } }), /脚本路径不能为空/)
+  assert.throws(() => applySchedules(cfg, { router: { script: { args: [] } } }), /JSON 对象/)
   assert.throws(() => applySchedules(cfg, { router: { agent: { prompt: "不应再配置定时 Agent" } } }), /不是 Agent 执行器/)
   assert.throws(() => applySchedules(cfg, { workHours: { script: { path: "x", exportName: "y", args: {} } } }), /不是脚本执行器/)
-  assert.throws(() => applySchedules(cfg, { prWatch: { agent: { prompt: "x" } } }), /不是 Agent 执行器/)
-})
-
-test("applySchedules：pickup 使用 auto 开关，prWatch / router 独立翻转", () => {
-  const cfg = baseCfg()
-  const rows = applySchedules(cfg, { pickup: { enabled: false, cron: "*/5 * * * *" }, prWatch: false, router: false })
-  assert.equal(cfg.pickup.auto, false)
-  assert.equal(cfg.pickup.cron, "*/5 * * * *")
-  assert.equal(rows.find((r) => r.id === "pickup").enabled, false)
-  assert.equal(rows.find((r) => r.id === "pickup").cron, "*/5 * * * *")
-  assert.equal(cfg.prWatch.enabled, false)
-  assert.equal(cfg.router.enabled, false)
-  assert.equal(rows.find((r) => r.id === "router").enabled, false)
-  assert.equal(rows.find((r) => r.id === "prWatch").enabled, false)
 })
 
 test("applySchedules：workHours 的开关是临时闭嘴，恢复后清空 offUntil", () => {
@@ -208,7 +125,6 @@ test("工作时间：工作日与开始结束时间可编辑、校验并持久�
     end: "20:30",
     offUntil: "",
   })
-  assert.equal(cfg.pickup.me, "233151")
   assert.throws(() => applySchedules(cfg, { workHours: { start: "25:00", end: "20:30" } }), /有效的 HH:mm/)
   assert.throws(() => applySchedules(cfg, { workHours: { start: "20:30", end: "08:30" } }), /早于结束时间/)
   assert.throws(() => applySchedules(cfg, { workHours: { days: [] } }), /至少选择一天/)
@@ -231,7 +147,6 @@ test("SQLite：重启后开关、cron、脚本与工作时间都以数据库为�
   const { store, save } = sqliteSchedules()
   const cfg = baseCfg()
   applySchedules(cfg, {
-    pickup: false,
     router: {
       enabled: false,
       cron: "*/15 8-17 * * 1-5",
@@ -251,11 +166,9 @@ test("SQLite：重启后开关、cron、脚本与工作时间都以数据库为�
   restarted.workHours.end = "18:00"
   hydrateSchedules(restarted, store)
 
-  assert.equal(restarted.pickup.auto, false)
   assert.equal(restarted.router.enabled, false)
   assert.equal(restarted.router.cron, "*/15 8-17 * * 1-5")
   assert.deepEqual(restarted.router.script, { path: "scripts/poll.mjs", exportName: "run", args: { limit: 6 } })
-  assert.equal(restarted.mail.enabled, false)
   assert.deepEqual(restarted.workHours.days, [1, 2, 3, 4, 5, 6])
   assert.equal(restarted.workHours.start, "08:00")
   assert.equal(restarted.workHours.end, "20:30")
@@ -278,7 +191,7 @@ test("SQLite：首次升级时已有任务行优先，旧配置只补缺失的�
   assert.deepEqual(restarted.router.script, { path: "scripts/legacy.mjs", exportName: "poll", args: { from: "config" } })
 })
 
-test("HTTP：/api/schedules 读写开关，/api/pickup 立刻跑一轮", async () => {
+test("HTTP：/api/schedules 读写开关", async () => {
   const cfg = baseCfg()
   const calls = { pickup: 0, patches: [] }
   let dir = fs.mkdtempSync(path.join(os.tmpdir(), "fm-http-"))
@@ -289,11 +202,6 @@ test("HTTP：/api/schedules 读写开关，/api/pickup 立刻跑一轮", async (
       calls.patches.push(patch)
       return applySchedules(cfg, patch)
     },
-    pickup: async () => {
-      calls.pickup++
-      return { ok: true, dispatched: 0 }
-    },
-    prPoll: async () => ({ ok: true }),
   }
   const h = await startConsoleHttp({ store: {}, ctx, dir, host: "127.0.0.1", port: 0, log: () => {} })
   const base = h.url
@@ -325,16 +233,6 @@ test("HTTP：/api/schedules 读写开关，/api/pickup 立刻跑一轮", async (
     assert.deepEqual(hours.workHours, { days: [1, 2, 3, 4, 5, 6], start: "08:00", end: "20:30" })
     assert.equal(hours.schedules.find((s) => s.id === "workHours").detail.includes("08:00–20:30"), true)
 
-    const configured = await (
-      await fetch(`${base}/api/schedules`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ patch: { prWatch: { script: { path: "scripts/pr.mjs", exportName: "scan", args: { limit: 2 } } } } }),
-      })
-    ).json()
-    assert.equal(configured.ok, true)
-    assert.deepEqual(configured.schedules.find((s) => s.id === "prWatch").script, { path: "scripts/pr.mjs", exportName: "scan", args: { limit: 2 } })
-
     const polling = await (
       await fetch(`${base}/api/schedules`, {
         method: "POST",
@@ -352,10 +250,6 @@ test("HTTP：/api/schedules 读写开关，/api/pickup 立刻跑一轮", async (
     })
     assert.equal(invalid.status, 400)
     assert.match((await invalid.json()).message, /早于结束时间/)
-
-    const run = await (await fetch(`${base}/api/pickup`, { method: "POST" })).json()
-    assert.equal(run.ok, true)
-    assert.equal(calls.pickup, 1)
   } finally {
     await new Promise((r) => h.server.close(r))
   }
@@ -382,9 +276,9 @@ test("HTTP：/api/schedules/run 按 id 立刻执行一项，缺 id 或不可执�
       body: JSON.stringify(body),
     })
   try {
-    const ok = await (await post({ id: "prWatch" })).json()
+    const ok = await (await post({ id: "router" })).json()
     assert.equal(ok.ok, true)
-    assert.deepEqual(ran, ["prWatch"])
+    assert.deepEqual(ran, ["router"])
 
     const noId = await post({})
     assert.equal(noId.status, 400)

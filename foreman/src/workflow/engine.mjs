@@ -4,7 +4,6 @@
 // 它只调 engine.session / engine.tracker / engine.workspace，以及在关键节点 emit 事件。
 import { Lifecycle, EVENTS, STAGES } from "./lifecycle.mjs"
 import { DoubaoSessionAdapter } from "./adapters/doubao.mjs"
-import { GiteaTrackerAdapter } from "./adapters/gitea.mjs"
 import { HerdrWorkspaceAdapter } from "./adapters/herdr.mjs"
 import { startOperation, finishOperation } from "../operations.mjs"
 import { isPaused, setNodePaused, bumpNode, nodeCounts } from "./nodes.mjs"
@@ -15,10 +14,10 @@ export class WorkflowEngine {
     this.cfg = cfg
     this.log = log
     this.session = session ?? new DoubaoSessionAdapter({ cfg, log })
-    this.tracker = tracker ?? new GiteaTrackerAdapter({})
+    this.tracker = tracker
     this.workspace = workspace ?? new HerdrWorkspaceAdapter({ cfg, log })
     this.lifecycle = new Lifecycle({
-      adapters: { session: this.session, tracker: this.tracker, workspace: this.workspace },
+      adapters: { session: this.session, workspace: this.workspace },
       hooks: hooks ?? cfg.workflow?.hooks ?? {},
       log,
     })

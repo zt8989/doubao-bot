@@ -1,7 +1,6 @@
 // 提示词加载（2026-12-11 口径，统一目录 ~/.foreman/agents/）：
 // - 岗位与 router 提示词**只走外置**：~/.foreman/agents/<名称>.md 即岗位（router 也一样，
 //   读 agents/router.md，内置不再保留）；缺失时报错并指向仓库 examples/prompts/agents/。
-// - lane 提示词（orchestrator/dispatch/merge）仍内置 src/builtin/*.md，可被 ~/.foreman/agents/ 同名外置覆盖。
 // 每次调用都现读文件（进程内无缓存）：改 md 当场生效，服务免重启。
 import fs from "node:fs"
 import os from "node:os"
@@ -9,38 +8,24 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 const FILES = {
-  orchestrator: "orchestrator-prompt.md",
-  dispatch: "dispatch-prompt.md",
   router: "router-prompt.md",
-  merge: "merge-prompt.md",
 }
 
 export const BUILTIN_PROMPT_LANES = Object.keys(FILES)
 
 // lane 提示词外置目录（与岗位同目录 ~/.foreman/agents/，同名覆盖内置）。
 
-export function builtinPrompt(lane = "dispatch") {
+export function builtinPrompt(lane = "router") {
   const normalized = lane === "inspector" ? "router" : lane
-  const key = ["orchestrator", "router", "merge"].includes(normalized) ? normalized : "dispatch"
-  const name = FILES[key]
-  if (key === "router") {
-    // router 提示词已外置：~/.foreman/agents/router.md（与其它岗位同目录同机制）。
-    const p = path.join(AGENT_PROMPTS_DIR, "router.md")
-    if (!fs.existsSync(p)) {
-      throw new Error(`router 提示词缺失：${p}（内置已不再保留——把仓库 examples/prompts/agents/router.md 复制过去即可）`)
-    }
-    const text = fs.readFileSync(p, "utf8")
-    if (!text.trim()) throw new Error(`router 提示词是空文件：${p}`)
-    return text
+  if (normalized !== "router") {
+    throw new Error(`该 lane 提示词已随 gitea 集成移除：${lane}（router 提示词在 ${path.join(AGENT_PROMPTS_DIR, "router.md")}）`)
   }
-  const file = new URL(`./builtin/${name}`, import.meta.url)
-  let text = ""
-  try {
-    text = fs.readFileSync(file, "utf8")
-  } catch (e) {
-    throw new Error(`读不到内置提示词 ${name}：${e.message}`)
+  const p = path.join(AGENT_PROMPTS_DIR, "router.md")
+  if (!fs.existsSync(p)) {
+    throw new Error(`router 提示词缺失：${p}（内置已不再保留——把仓库 examples/prompts/agents/router.md 复制过去即可）`)
   }
-  if (!text.trim()) throw new Error(`内置提示词是空文件：${name}`)
+  const text = fs.readFileSync(p, "utf8")
+  if (!text.trim()) throw new Error(`router 提示词是空文件：${p}`)
   return text
 }
 

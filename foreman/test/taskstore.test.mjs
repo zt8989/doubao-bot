@@ -53,15 +53,14 @@ test("TaskStore：重复名拒绝、缺名拒绝、bind/unbind 去重", () => {
   assert.deepEqual(store.get("t1").agents, [])
 })
 
-test("task close RPC：串联 archive 全部 agent + closeIssue 全部工单，单条失败不中断，task 落 closed", async () => {
+test("task close RPC：串联 archive 全部 agent，单条失败不中断，task 落 closed", async () => {
   const store = new TaskStore(db())
-  store.new("batch-a", { memo: "收摊验证", issues: ["demo/x#1", "demo/x#2", "bad-format", "demo/x#3"] })
+  store.new("batch-a", { memo: "收摊验证" })
   store.bind("batch-a", { agent: "coder-1" })
   store.bind("batch-a", { agent: "coder-2" })
   store.bind("batch-a", { agent: "reviewer-1" })
 
   const archived = []
-  const closedIssues = []
   const ctx = {
     cfg: { stateFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "fm-task-svc-")), "state.json") },
     tasks: store,
@@ -73,24 +72,13 @@ test("task close RPC：串联 archive 全部 agent + closeIssue 全部工单，�
         return { ok: true }
       },
     },
-    gitea: {
-      closeIssue: async (repo, number) => {
-        closedIssues.push(`${repo}#${number}`)
-        if (number === 2) throw new Error("工单已关闭")
-      },
-    },
   }
   const r = await handleRequest(ctx, { id: "t", cmd: "task close", name: "batch-a" })
   assert.equal(r.ok, true)
   // agent：成功 2、守卫拒绝 1（继续串行不中断）
   assert.deepEqual(r.archived.sort(), ["coder-1", "coder-2"])
   assert.deepEqual(r.archiveFailed, [{ agent: "reviewer-1", error: "当前会话守卫拒绝" }])
-  // 工单：成功 2（#1 #3）、服务端错 1、格式错 1
-  assert.deepEqual(r.closed.sort(), ["demo/x#1", "demo/x#3"])
-  assert.equal(r.closeFailed.length, 2)
-  assert.deepEqual(r.closeFailed.map((f) => f.issue).sort(), ["bad-format", "demo/x#2"])
-  // 全部工单/agent 都被尝试过
-  assert.deepEqual(closedIssues.sort(), ["demo/x#1", "demo/x#2", "demo/x#3"])
+  assert.deepEqual(archived.sort(), ["coder-1", "coder-2", "reviewer-1"])
   assert.equal(store.get("batch-a").state, "closed", "串联后 task 落 closed（数据保留，memo 留档）")
 
   // 不存在的 task

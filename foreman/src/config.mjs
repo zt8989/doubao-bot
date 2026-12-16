@@ -36,8 +36,6 @@ export const DEFAULTS = {
   // ledger 会话账本路径（留空放 stateFile 同目录的 zcode-sessions.json）。
   zcode: { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", socketPath: "" },
   herdr: { bin: "herdr", enabled: true },
-  // Gitea REST：baseUrl 用于控制台拼链接；令牌实际由 gitea 包按 ~/.foreman/gitea-token 解析。
-  gitea: { baseUrl: "http://106.54.199.229:3000", tokenFile: "~/.foreman/gitea-token" },
   pollSeconds: 20,
   timeoutMinutes: 90,
   maxAttempts: 3,

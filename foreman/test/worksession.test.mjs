@@ -117,8 +117,8 @@ test("openWorkSession：参数校验（role/repo/task-file）", async () => {
   await assert.rejects(() => openWorkSession(ctx, { role: "boss", task: "demo", repo: repoDir, taskFile }), /岗位提示词缺失/)
   // --task 可选：缺省=无主会话；给了就必须已存在（正交：先 task new，session open 只关联）
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", task: "不存在", repo: repoDir, taskFile }), /task 不存在.*task new/)
-  // 合并口径：master 前缀「--repo/--cwd 要是存在的目录」+ followups 的 ws add 指引
-  await assert.rejects(() => openWorkSession(ctx, { role: "coder", task: "demo", taskFile }), /--repo\/--cwd 要是存在的目录.*ws add/)
+  // 合并口径：「--repo/--cwd 要是存在的目录」提示把 worktree 绝对路径传进来
+  await assert.rejects(() => openWorkSession(ctx, { role: "coder", task: "demo", taskFile }), /--repo\/--cwd 要是存在的目录.*worktree/)
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", task: "demo", repo: repoDir }), /task-file 要是存在/)
   await assert.rejects(() => openWorkSession(ctx, { role: "coder", task: "demo", repo: repoDir, taskFile: path.join(repoDir, "不存在.md") }), /task-file 要是存在/)
   // 空任务包
@@ -250,6 +250,6 @@ test("openWorkSession：普通非仓库目录拒开，报错含 ws add 指引", 
   fs.mkdirSync(plain)
   await assert.rejects(
     () => openWorkSession(ctx, { role: "coder", task: "demo", repo: plain, taskFile }),
-    /不是 git 仓库\/worktree.*foreman ws add/,
+    /不是 git 仓库\/worktree.*worktree 绝对路径/,
   )
 })
