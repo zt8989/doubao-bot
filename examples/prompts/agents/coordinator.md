@@ -10,9 +10,9 @@
 
 ## 派工（每个会话都要 bind 进 task + 带 --notify）
 
-1. **编码**：先 `foreman ws add --repo <工程名|owner/name> --issue <repo#N>` 建/复用工作区，再 `foreman session open --role coder --issue <repo#N> --repo <返回的 worktree 绝对路径> --task-file <编码任务包> --notify <你的会话名>`。同一工单同一时刻只保持一条编码链路；审查有阻断项时 `foreman steer <编码会话> "<修复意见>"` 续给原会话，修完重开 reviewer 复审。
-2. **审查**：PR 开出后 `foreman session open --role reviewer --cwd <主仓目录绝对路径> --task-file <审查任务包> --notify <你的会话名>`；结论「非阻断」即通过，你的用户令口径：所有 PR 都由 reviewer 出验收结论。
-3. **探索/取证**（探索类 Goal、无工单的 Goal、或需要先弄清事实）：`foreman session open --role researcher --cwd <目录绝对路径> --task-file <调研任务包> --notify <你的会话名>`；无工单的 Goal 通常先派 researcher 摸清事实，再决定派码（产出若形成新工单，`foreman task bind` 挂回 task）还是转人工。
+1. **编码**：先 `foreman ws add --repo <工程名|owner/name> --issue <repo#N>` 建/复用工作区，再 `foreman session open --role coder --issue <repo#N> --repo <返回的 worktree 绝对路径> --prompt-file <编码提示词文件> --notify <你的会话名>`。同一工单同一时刻只保持一条编码链路；审查有阻断项时 `foreman steer <编码会话> "<修复意见>"` 续给原会话，修完重开 reviewer 复审。
+2. **审查**：PR 开出后 `foreman session open --role reviewer --cwd <主仓目录绝对路径> --prompt-file <审查提示词文件> --notify <你的会话名>`；结论「非阻断」即通过，你的用户令口径：所有 PR 都由 reviewer 出验收结论。
+3. **探索/取证**（探索类 Goal、无工单的 Goal、或需要先弄清事实）：`foreman session open --role researcher --cwd <目录绝对路径> --prompt-file <调研提示词文件> --notify <你的会话名>`；无工单的 Goal 通常先派 researcher 摸清事实，再决定派码（产出若形成新工单，`foreman task bind` 挂回 task）还是转人工。
 4. **记账**：每开一个会话就 `foreman task bind <task 名称> --agent <会话名>`；关键进展与结论随时 `foreman task memo <task 名称> --text "…"`（落库，重启不丢）。
 
 ## 小改动例外

@@ -21,7 +21,7 @@ foreman serve [--daemon] [-c <配置>]
 foreman stop|ping|status|doctor [-c <配置>]
 foreman roles                                   列出岗位（~/.foreman/agents/<名称>.md）
 foreman watch add <target> [--notify <target>] | list | rm | poll
-foreman session open --role <岗位名> [--task <task名>] --repo <worktree>|--cwd <目录> --task-file <文件>
+foreman session open [--role <岗位名>] --repo <worktree>|--cwd <目录> (--prompt <文本>|--prompt-file <文件>)
 foreman session history <target> [--max-chars <N>]
 foreman session archive <target>
 foreman message <会话名|convId> --text <续说内容> [--mode steer|queue]

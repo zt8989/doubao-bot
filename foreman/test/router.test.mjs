@@ -87,7 +87,7 @@ test("router agent首轮新建，后续巡检复用同一条会话", async () =>
     assert.match(f.opened[0].prompt, /researcher/)
     assert.doesNotMatch(f.opened[0].prompt, /自行调研/)
     assert.match(f.opened[0].prompt, /一律在 foreman 开的独立工作会话/)
-    assert.match(f.opened[0].prompt, /foreman session open --role coder.*agents[/\\]coder\.md/)
+    assert.match(f.opened[0].prompt, /foreman session open --role coder .*--prompt-file/)
     assert.match(f.opened[0].prompt, /--role 换成 reviewer.*agents[/\\]reviewer\.md/)
     assert.match(f.opened[0].prompt, /foreman message/)
     assert.match(f.opened[0].prompt, /结论一律进 Inbox、投给该会话的发起方/)

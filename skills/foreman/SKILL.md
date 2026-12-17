@@ -18,8 +18,8 @@ foreman doctor [--start]        # 体检：dws / herdr / 仓库基线 / 邮件�
 foreman roles                   # 列岗位（~/.foreman/agents/<名称>.md）
 
 # 工作会话
-foreman session open --role coder --repo <worktree绝对路径> --task-file <任务包绝对路径> [--notify <回投会话>]
-foreman session open --role reviewer --cwd <目录绝对路径> --task-file <任务包绝对路径>
+foreman session open [--role coder] --repo <worktree绝对路径> (--prompt "<文本>" | --prompt-file <文件>) [--notify <回投会话>]
+foreman session open [--role reviewer] --cwd <目录绝对路径> (--prompt "<文本>" | --prompt-file <文件>)
 foreman session history <会话名|sess_会话id> [--max-chars <字数>]
 foreman session archive <会话名|convId>
 foreman message <会话名|convId> --text "<续说内容>" [--mode steer|queue]  # 默认 steer 插入当前轮；queue 排队到当前轮之后
@@ -38,9 +38,9 @@ foreman sessions
 
 ## 工作流规则
 
-- `session open` 的 `--repo` 必须是存在的 git worktree/仓库；`--cwd` 用现成普通目录（reviewer/researcher/acceptance）。`--task-file` 必须存在且非空。
+- `session open` 的 `--repo` 必须是存在的 git worktree/仓库；`--cwd` 用现成普通目录（reviewer/researcher/acceptance）。首条消息用 `--prompt <文本>` 或 `--prompt-file <文件>` 二选一（文件必须存在且非空）；`--role` 可选，给了就把 `~/.foreman/agents/<名称>.md` 全文放在首条消息最前，不给则是无名岗位会话（默认会话名 `foreman-session-…`）。
 - `role` = `~/.foreman/agents/<岗位名>.md`（外置，运行时可加，无白名单）；`foreman roles` 可列。
 - 会话收工结论经 Inbox `task.update` 投给发起方（`--notify` 或环境里的 `HERDR_PANE_ID` 解析；解析不到回落 router）；`steer` 只投已存在的会话。
-- 岗位/任务包提示词在 `~/.foreman/agents/` 下；验收岗（acceptance）全量测试串行，同一时刻只跑一个。
+- 岗位提示词在 `~/.foreman/agents/` 下；验收岗（acceptance）全量测试串行，同一时刻只跑一个。
 - 定时任务定义在 `~/.foreman/schedules/<id>.json`；内置只剩 `router`（执行会话轮询）与工作时间窗。
 - 合并保护与人工验收等规矩不再由 foreman 管理。

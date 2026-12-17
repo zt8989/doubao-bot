@@ -37,9 +37,9 @@ const HELP = `foreman — 会话编排 + 常驻服务
   foreman doctor [-c <配置>] [--start]  体检：dws / herdr / 仓库基线 / 邮件通道
   foreman watch add <会话id|标题> [--notify <会话id|标题>]
   foreman watch list|rm|poll
-  foreman session open --role <岗位名>
+  foreman session open [--role <岗位名>]
                     --repo <worktree绝对路径> | --cwd <普通目录绝对路径>
-                    --task-file <任务包绝对路径>
+                    (--prompt <文本> | --prompt-file <文件路径>)
   foreman session history <会话名|sess_会话id> [--max-chars <字数>]
   foreman session archive <会话名|convId>
   foreman message <会话名|convId> --text <续说内容> [--mode steer|queue]
@@ -454,13 +454,14 @@ async function cmdSession(pos, flags) {
     if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
     return out(r)
   }
-  if (action !== "open") throw new Error("用法：foreman session open --role <岗位名> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径> [--notify <结论回投会话>]\n       foreman session history <会话名|sess_会话id> [--max-chars <字数>]\n       foreman session archive <会话名|convId>")
+  if (action !== "open") throw new Error("用法：foreman session open [--role <岗位名>] --repo <worktree绝对路径>|--cwd <普通目录绝对路径> (--prompt <文本> | --prompt-file <文件路径>) [--notify <结论回投会话>]\n       foreman session history <会话名|sess_会话id> [--max-chars <字数>]\n       foreman session archive <会话名|convId>")
   const r = await callRaw(await resolvePort(cfg), {
     id: "cli", cmd: "session open",
-    role: strFlag(flags.role) || "coder",
+    role: strFlag(flags.role),
     repo: strFlag(flags.repo),
     cwd: strFlag(flags.cwd),
-    taskFile: strFlag(flags["task-file"]),
+    prompt: strFlag(flags.prompt),
+    promptFile: strFlag(flags["prompt-file"]),
     name: strFlag(flags.name),
     // 上报发起方：显式 --notify 优先；否则从自己的 HERDR_PANE_ID 解析（谁开的会话，结论报给谁）。
     notifyTo: strFlag(flags.notify) || String(process.env.HERDR_PANE_ID ?? "").trim(),
@@ -688,10 +689,11 @@ const session = program.command("session").description("独立工作会话（yol
 session
   .command("open")
   .description("开独立工作会话（收工结论自动进 Inbox 投给发起方）")
-  .requiredOption("--role <岗位名>", "岗位=~/.foreman/agents/<岗位名>.md（外置，运行时可加）")
+  .option("--role <岗位名>", "岗位=~/.foreman/agents/<岗位名>.md（可选；给了就把岗位提示词全文放进首条消息最前）")
   .option("--repo <worktree绝对路径>", "worktree 路径（编码岗）")
   .option("--cwd <普通目录绝对路径>", "现成目录（reviewer/researcher/acceptance）")
-  .requiredOption("--task-file <任务包绝对路径>", "任务包文件")
+  .option("--prompt <文本>", "首条消息正文（与 --prompt-file 二选一）")
+  .option("--prompt-file <文件>", "从文件读首条消息正文（与 --prompt 二选一）")
   .option("--name <会话名>", "自定义会话名")
   .option("--notify <会话名|convId>", "结论回投目标（默认=发起方）")
   .option("--clean-env", "干净环境起会话")

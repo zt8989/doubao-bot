@@ -8,7 +8,7 @@ import { runtimeEnvSection } from "../prompts.mjs"
 // 提示词一律正面表述：只写「用什么、怎么用」，反面清单留在本注释备查——
 // CreateSession 子会话是 build 权限模式（每个改动都要审批，2026-11-27 实测卡死）；
 // Agent 工具子代理一次性，审查-修复循环无法跨轮续说。
-// 任务包写文件传 --task-file；delivered 会话无 --cwd，任务包必须自带 worktree 绝对路径。
+// 首条消息走 --prompt <文本> 或 --prompt-file <文件>；delivered 会话无 --cwd，正文必须自带 worktree 绝对路径。
 function agentProtocol() {
   const coder = builtinAgentPromptPath("coder")
   const reviewer = builtinAgentPromptPath("reviewer")
@@ -19,8 +19,8 @@ function agentProtocol() {
     "",
     "你只编排不执行：编码、审查与调研一律在 foreman 开的独立工作会话里进行——yolo 权限开工顺滑、工作目录随会话就位、收工结论自动回投你的收件箱，你在本会话专注分诊、派单、汇总与回话：",
     "",
-    "1. 任务包先写成文件（绝对路径）：目标与验收标准、涉及工程及 worktree 绝对路径与工作分支、补充约束；审查会话的则给改动范围与测试报告；调研会话的写清要回答的问题、线索（图片等素材的文件路径）与详略要求。",
-    `2. 开编码会话：\`foreman session open --role coder --repo <worktree 绝对路径> --task-file <任务包绝对路径>\`（coder 岗位提示词：${coder}，foreman 自动装配，工作目录就是 --repo）。`,
+    "1. 先写首条消息：--prompt 直接给文本，或 --prompt-file 给绝对路径文件。内容：目标与验收标准、涉及工程及 worktree 绝对路径与工作分支、补充约束；审查会话的则给改动范围与测试报告；调研会话的写清要回答的问题、线索（图片等素材的文件路径）与详略要求。",
+    `2. 开编码会话：\`foreman session open --role coder --repo <worktree 绝对路径> --prompt-file <提示词文件绝对路径>\`（coder 岗位提示词：${coder}，foreman 会把岗位提示词全文放在首条消息最前，工作目录就是 --repo；--role 可选，不给就不带岗位提示词）。`,
     `3. 开审查会话：同上把 --role 换成 reviewer（reviewer 岗位提示词：${reviewer}）；审查只读，不需要 worktree——用 --cwd 指到仓库主目录（或任一现成目录）即可。`,
     `4. 开调研会话：同上把 --role 换成 researcher（researcher 岗位提示词：${researcher}，只读调研不改码；结论收工自动回投）。`,
     `5. 开验收会话：用 --role acceptance 跑全量测试（acceptance 岗位提示词：${acceptance}，--cwd 指待验收代码所在主仓目录）。它是唯一允许跑全量的岗位；同一时刻至多一个验收会话，多次验收排队串行。`,
