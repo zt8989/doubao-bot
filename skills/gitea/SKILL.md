@@ -82,19 +82,19 @@ git log --oneline <base>..<head>   # 空 = 0 提交
 典型成因：**同一分支开了两次 PR**，先合的把提交带进目标分支，后开的自然无可合并。
 处置：关闭重复单 + 评论写「重复于 #X，分支已由 #X 合入 <base>」。
 
-## 写操作收口（只有两处）
+## 写操作
 
-gitea 的写命令基本都能直接用，**只有两步必须交给 foreman**，因为它们要写账本、要幂等：
+gitea 的写命令全部直接调本技能 REST 能力，建 PR / 合并 PR 也不例外：
 
 ```bash
-foreman pr open --repo R --head <分支> --title "…" --body "…" --issue N   # 建 PR，基线取配置 repos[].base
-foreman pr merge <N> --repo R                                              # 合并：每张 PR 只合一次
+pr --repo R --base <基线> --head <分支> --title "…" --body "…" [--draft]   # 建 PR
+pr-merge <N> --repo R [--style merge|rebase|squash] [--delete-branch]      # 合并
 ```
 
-- 直接 `gitea pr` 建的 PR 不会进账本，控制台看不到这条、也挂不上「单 + 会话」。
-- 合并走 `foreman pr merge` 才有幂等（`mergeAsk`）与合完推进状态。
+- 建 PR 前先 `pull-list` 查同分支是否已有 PR；合并前先看 `pr-view` 的 `mergeNote`，判法见上文「判断『没什么可合并』」节。
+- 对已是目标状态的 PR 重复合并会返回 `empty_result`，不是故障（见「执行注意」）。
 
-其余写——建单 `issue`、评论 `issue-comment`、改 `issue-edit`、`close`/`reopen`、`assign`/`due`/`milestone-set`——直接调就行，不用绕 foreman；代价只是这些动作不进 `~/.foreman/console.db`，工作流照走（下一轮 `search --label` 会读到最新值）。
+其余写——建单 `issue`、评论 `issue-comment`、改 `issue-edit`、`close`/`reopen`、`assign`/`due`/`milestone-set`——同样直接调。
 
 ## 写操作授权边界（路由智能体必读）
 
