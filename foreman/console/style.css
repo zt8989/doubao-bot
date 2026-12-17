@@ -874,12 +874,36 @@ body.is-resizing-sidebar .sidebar * { cursor: col-resize !important; user-select
 .side-nav::-webkit-scrollbar-corner,
 .side-sessions::-webkit-scrollbar-corner { display: none; background: transparent; }
 .side-sessions-head {
-  padding: 2px 10px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 6px 10px;
   font-size: 10.5px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--dimmer, var(--dim));
 }
+.side-sessions-clean {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+.side-sessions-clean:hover { opacity: 1; background: var(--panel-2); }
+.side-sessions-clean:active { transform: translateY(0.5px); }
+.menu-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .side-session {
   appearance: none;
   display: flex;

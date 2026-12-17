@@ -109,6 +109,46 @@ test("数据源：processExited 判定——账本空闲退进程标记 / herdr 
   assert.equal(s4.nodes.find((n) => n.convId === "R").processExited, false, "herdr 读不到（null）不据此判退出")
 })
 
+test("HTTP：/api/chat/clean-exited 只清理灰色账本会话，运行中与 Router 当前会话跳过", async (t) => {
+  const { cfg, dws, dir, db, now } = await fixture(t)
+  // 追加一条已完成根会话 S2（灰点），挂进账本；Router 当前会话 R 改成 error（也是灰点，但 must 跳过）
+  const sqlFile = path.join(dir, "seed2.sql")
+  fs.writeFileSync(sqlFile, `INSERT INTO session VALUES ('S2','','灰会话','/repo2','interactive',${now - 5000},${now - 3000});`)
+  await execShell(`sqlite3 '${db}' < '${sqlFile}'`, { timeout: 30000 })
+  dws.ledger.data.sessions.r.status = "error"
+  dws.ledger.data.sessions.e2 = { key: "e2", name: "灰会话", sessionId: "S2", convId: "S2", cwd: "/repo2", status: "done", updatedAt: now }
+  dws.ledger.resolve = (t2) => Object.values(dws.ledger.data.sessions).find((e) => e.key === t2 || e.sessionId === t2 || e.convId === t2 || e.name === t2) || null
+  const archived = []
+  dws.archive = async (key) => {
+    archived.push(key)
+    for (const [k, e] of Object.entries(dws.ledger.data.sessions)) if (e.key === key) delete dws.ledger.data.sessions[k]
+    return { ok: true }
+  }
+  dws.livePaneIds = async () => null
+  const ctx = { cfg, session: dws, state: { pr: {} }, log: () => {} }
+  ctx.chat = createChatWorkflow(ctx)
+  const { handleRequest } = await import("../src/service.mjs")
+  const h = await startConsoleHttp({
+    store: storeStub,
+    ctx,
+    dir: path.join(dir, "dist"),
+    host: "127.0.0.1",
+    port: 0,
+    token: "",
+    onRpc: (req) => handleRequest(ctx, req),
+  })
+  t.after(() => h.server.close())
+
+  const res = await fetch(`${h.url}/api/chat/clean-exited`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+  const body = await res.json()
+  assert.equal(res.status, 200)
+  assert.equal(body.ok, true)
+  assert.deepEqual(archived, ["e2"], "只归档灰色普通会话，Router 当前会话不归档")
+  assert.equal(body.cleaned, 1)
+  assert.deepEqual(body.archived, ["灰会话"])
+  assert.ok(body.skipped.some((s) => s.reason === "router"), "Router 当前会话列为跳过")
+})
+
 test("数据源：兜底只做展示不回写账本；归档靠名字别名解析首轮失败的会话", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fm-cs-fill-"))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))

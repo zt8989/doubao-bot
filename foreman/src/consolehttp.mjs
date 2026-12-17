@@ -305,6 +305,42 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
         return sendJson(res, result?.ok === false ? 400 : 200, result)
       }
 
+      if (pathname === "/api/chat/clean-exited") {
+        // 一键清理所有灰色会话：状态非 running 或进程已退出（processExited）的账本根会话逐个归档；
+        // 只读子会话随父会话一起从列表消失；Router 当前会话（isRouter）与子智能体跳过。
+        if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" })
+        if (!onRpc) return sendJson(res, 501, { ok: false, error: "rpc_not_enabled" })
+        let nodes = []
+        try {
+          nodes = (await chatStream.sessions())?.nodes ?? []
+        } catch (e) {
+          return sendJson(res, 500, { ok: false, error: "sessions_failed", message: e.message })
+        }
+        const targets = []
+        const skipped = []
+        for (const n of nodes) {
+          if (!n || n.depth !== 0 || n.inLedger === false) continue
+          if (n.status === "running" && !n.processExited) continue // 运行中（绿点）不清理
+          if (n.isRouter) {
+            skipped.push({ name: n.name, reason: "router" })
+            continue
+          }
+          targets.push(n)
+        }
+        const archived = []
+        const failed = []
+        for (const n of targets) {
+          try {
+            const r = await onRpc({ id: "http-chat-clean", cmd: "chat archive", target: n.convId, name: n.name })
+            if (r?.ok === false) failed.push({ name: n.name, error: String(r.message || r.error || "archive_failed") })
+            else archived.push(n.name)
+          } catch (e) {
+            failed.push({ name: n.name, error: String(e?.message ?? e).slice(0, 200) })
+          }
+        }
+        return sendJson(res, 200, { ok: true, total: targets.length, cleaned: archived.length, archived, failed, skipped })
+      }
+
       if (pathname === "/api/chat/sessions" || pathname === "/api/chat/transcript" || pathname === "/api/chat/stream") {
         // Chat 实时流三件套：会话树（含 CreateSession 子会话）/ 一次性增量 / SSE 常驻推流。
         // zcode 载体专属；非 zcode 载体返回空 nodes，前端回退老的账本视图。

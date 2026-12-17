@@ -205,7 +205,16 @@ class FmSidebar extends LitElement {
         </nav>
         ${!this.collapsed ? html`
           <div class="side-sessions" aria-label="智能体会话列表">
-            <div class="side-sessions-head">会话</div>
+            <div class="side-sessions-head">
+              <span>会话</span>
+              <button
+                class="side-sessions-clean"
+                type="button"
+                title="清理所有灰色会话（已完成 / 出错 / 进程已退出）"
+                aria-label="清理所有灰色会话"
+                @click=${(e) => { e.stopPropagation(); emit(this, "sessions-clean") }}
+              >🗑️</button>
+            </div>
             <button
               class=${"side-session" + (conv === "" ? " is-active" : "")}
               title="Router Agent（当前）"
@@ -939,7 +948,16 @@ class FmSessionMenu extends LitElement {
     return html`
       <section class="panel session-menu">
         <div class="menu-head">
-          <div class="eyebrow">会话</div>
+          <div class="menu-head-row">
+            <div class="eyebrow">会话</div>
+            <button
+              class="side-sessions-clean"
+              type="button"
+              title="清理所有灰色会话（已完成 / 出错 / 进程已退出）"
+              aria-label="清理所有灰色会话"
+              @click=${(e) => { e.stopPropagation(); emit(this, "sessions-clean") }}
+            >🗑️</button>
+          </div>
           <p class="hint">点一条进完整聊天；消息发送走 Router（当前）</p>
         </div>
         <button class="menu-item is-router" @click=${() => emit(this, "chat-target", { conv: "" })}>
@@ -1609,6 +1627,8 @@ class FmConsole extends LitElement {
     this.addEventListener("view-set", this._onView)
     this.addEventListener("sidebar-toggle", this._onSidebarToggle)
     this.addEventListener("sidebar-width", this._onSidebarWidth)
+    this._onSessionsClean = () => this._cleanExitedSessions()
+    this.addEventListener("sessions-clean", this._onSessionsClean)
     this.addEventListener("schedule-save", this._onSchedSave)
     this.addEventListener("schedule-run", this._onScheduleRun)
     this.addEventListener("operation-filter", this._onOpFilter)
@@ -1662,6 +1682,7 @@ class FmConsole extends LitElement {
     this.removeEventListener("view-set", this._onView)
     this.removeEventListener("sidebar-toggle", this._onSidebarToggle)
     this.removeEventListener("sidebar-width", this._onSidebarWidth)
+    this.removeEventListener("sessions-clean", this._onSessionsClean)
     this.removeEventListener("schedule-save", this._onSchedSave)
     this.removeEventListener("schedule-run", this._onScheduleRun)
     this.removeEventListener("feishu-save", this._onFeishuSave)
@@ -1787,6 +1808,26 @@ class FmConsole extends LitElement {
       this.agentCarrier = body.carrier || ""
     } catch (e) {
       this.error = `服务 · 拿不到智能体会话（${e.message}）`
+    }
+  }
+
+  // 清理所有灰色会话（非运行中 / 进程已退出）：确认后走后端批量归档接口，再刷新列表。
+  async _cleanExitedSessions() {
+    const rows = (this.agentSessions || []).filter(
+      (s) => s && s.depth === 0 && s.inLedger !== false && !s.isRouter && !(s.status === "running" && !s.processExited),
+    )
+    if (!rows.length) return
+    if (!globalThis.confirm(`清理所有灰色会话（${rows.length} 条）？会归档并移除它们的会话账本条目。`)) return
+    try {
+      const res = await fetch("/api/chat/clean-exited", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+      const body = await res.json()
+      if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`)
+      if (body.failed?.length) {
+        this.error = `清理灰色会话：成功 ${body.cleaned} 条，失败 ${body.failed.length} 条（${body.failed.map((f) => f.name).join("、")}）`
+      }
+      await this.loadAgentSessions()
+    } catch (e) {
+      this.error = `清理灰色会话失败：${e.message}`
     }
   }
 
