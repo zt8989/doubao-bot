@@ -23,8 +23,7 @@ function warnDeprecated(rpcCmd) {
   const reason = DEPRECATED_COMMANDS.get(String(rpcCmd ?? ""))
   if (reason) console.error(`⚠ [废弃] foreman ${rpcCmd}：${reason}（仍会执行；长期无使用将删除）`)
 }
-import { sessionTasks, formatSessionTasks } from "../src/tasktree.mjs"
-import { safeRestartDecision, waitForSafeWindow, tasksSnapshot } from "../src/restart.mjs"
+import { safeRestartDecision, waitForSafeWindow, sessionsSnapshot } from "../src/restart.mjs"
 import { makeSessionAdapter } from "../src/workflow/adapters/session.mjs"
 
 const HELP = `foreman — 会话编排 + 常驻服务
@@ -38,20 +37,13 @@ const HELP = `foreman — 会话编排 + 常驻服务
   foreman doctor [-c <配置>] [--start]  体检：dws / herdr / 仓库基线 / 邮件通道
   foreman watch add <会话id|标题> [--notify <会话id|标题>]
   foreman watch list|rm|poll
-  foreman session open --role <岗位名> [--task <已存在的task名称>]
+  foreman session open --role <岗位名>
                     --repo <worktree绝对路径> | --cwd <普通目录绝对路径>
                     --task-file <任务包绝对路径>
   foreman session history <会话名|sess_会话id> [--max-chars <字数>]
   foreman session archive <会话名|convId>
   foreman steer <会话名|convId> --text <续说内容>
   foreman orch show
-  foreman report --text <结论> [--file <结论文档>] [--session <会话名|convId>]
-  foreman task new <名称> --memo "<一句话目标>" [--agent <会话名>]
-  foreman task memo <名称> --text "<备忘>"
-  foreman task bind|unbind <名称> --agent <会话名>
-  foreman task list|show [名称] [--state open|closed]
-  foreman task close <名称>
-  foreman task report --text <结论> [--file <结论文档>]
   foreman build run --cmd "<构建/测试命令>" [--cwd <目录>] [--wait-minutes <分钟>] [--session <会话名>]
   foreman send --type mail|lark|feishu|wechat ...
   foreman outbox list [--limit <N>] [--status <状态>] [--channel <通道>]
@@ -59,7 +51,6 @@ const HELP = `foreman — 会话编排 + 常驻服务
   foreman inbox list [--limit <N>]
   foreman worker run
   foreman service restart [--safe] [--wait] [--timeout <分钟>]
-  foreman tasks [--json]
   foreman sessions
   foreman help
 
@@ -275,71 +266,12 @@ async function cmdWatch(pos, flags) {
 
 
 
-// foreman task report：主动把结论推一条进 Inbox（投给开你会话的发起方）。
-// 指纹与轮询同源（status chars/head/tail），主动上报后轮询对同一轮免重——双通道只重不丢。
-async function cmdTaskReport(pos, flags) {
-  const cfg = loadConfig(flags.config)
-  const fileFlag = strFlag(flags.file)
-  const text = strFlag(flags.text) || (fileFlag ? fs.readFileSync(fileFlag, "utf8") : "")
-  if (!text.trim()) throw new Error("用法：foreman task report --text <结论> [--file <结论文档>] [--session <会话名|convId>]")
-  const session = strFlag(flags.session) || String(process.env.HERDR_PANE_ID ?? "").trim()
-  if (!session) throw new Error("认不出会话身份（环境里没有 HERDR_PANE_ID）：请显式 --session <会话名|convId>")
-  const r = await callRaw(await resolvePort(cfg), { id: "cli", cmd: "task report", text, session }, 60000)
-  if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
-  return out({ ok: true, ...r })
-}
-
 // ---- 原有命令 ----
 
 
 
-// foreman task：显式 task 账本（db）。一个 task 串多个 agent 会话；
-// task close 一键收摊：串联关闭全部绑定 agent（进程级：打断+关 workspace+清账本）。
-async function cmdTask(pos, flags) {
-  const cfg = loadConfig(flags.config)
-  const sub = pos.shift()
-  // `foreman task report`：转发给主动回投命令（task 账本自身没有 report 子命令）
-  if (sub === "report") return cmdTaskReport(pos, flags)
-  const name = String(pos.shift() ?? "").trim()
-  const rpc = (extra = {}, timeout = 60000) => callRaw(resolveTarget(cfg), { id: "cli", cmd: `task ${sub}`, name, ...extra }, timeout)
-  if (sub === "new") {
-    if (!name || !strFlag(flags.memo)) throw new Error('用法：foreman task new <名称> --memo "<Goal 一句话目标>" [--agent <会话名>]（Goal 必填）')
-    const r = await rpc({ memo: strFlag(flags.memo) || "", issues: strFlag(flags.issue) || "", agents: strFlag(flags.agent) || "" })
-    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
-    return out({ ok: true, ...r })
-  }
-  if (sub === "memo") {
-    if (!name || !strFlag(flags.text)) throw new Error("用法：foreman task memo <名称> --text \"<备忘>\"")
-    const r = await rpc({ memo: strFlag(flags.text) })
-    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
-    return out({ ok: true, ...r })
-  }
-  if (sub === "bind" || sub === "unbind") {
-    if (!name || !strFlag(flags.agent)) throw new Error(`用法：foreman task ${sub} <名称> --agent <会话名>`)
-    const r = await rpc({ agent: strFlag(flags.agent) || "", issue: strFlag(flags.issue) || "" })
-    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
-    return out({ ok: true, ...r })
-  }
-  if (sub === "list") {
-    const r = await callRaw(resolveTarget(cfg), { id: "cli", cmd: "task list", state: strFlag(flags.state) || "" }, 15000)
-    return out({ ok: true, ...r })
-  }
-  if (sub === "show") {
-    const r = await rpc({})
-    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
-    return out({ ok: true, ...r })
-  }
-  if (sub === "close") {
-    if (!name) throw new Error("用法：foreman task close <名称>")
-    const r = await rpc({}, 300000)
-    if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
-    return out({ ok: true, ...r })
-  }
-  throw new Error("用法：foreman task new|memo|bind|unbind|list|show|close …")
-}
-
-// service restart：重启常驻服务。--safe 是安全重启：tasks --json 无
-// running 会话才动手，有就拒绝并列出会话名；--wait 等安全窗口自动重启。
+// service restart：重启常驻服务。--safe 是安全重启：runningMap 无
+// 在跑会话才动手，有就拒绝并列出会话名；--wait 等安全窗口自动重启。
 // 重启段复用 stop 的 rpc 收口 + serve --daemon 拉起：先等旧进程真的退了再拉新，
 // 免得新 serve 撞上还没退干净的旧实例报 already-running 后直接退出。
 async function cmdService(pos, flags) {
@@ -347,7 +279,7 @@ async function cmdService(pos, flags) {
   const sub = String(pos.shift() ?? "")
   if (sub !== "restart") throw new Error("用法：foreman service restart [--safe] [--wait] [--timeout <分钟>]")
   if (flags.safe === true) {
-    const check = async () => safeRestartDecision(await tasksSnapshot(cfg))
+    const check = async () => safeRestartDecision(await sessionsSnapshot(cfg))
     let decision = await check()
     if (!decision.safe && flags.wait === true) {
       const timeoutMs = (Number(flags.timeout) || 120) * 60000
@@ -407,15 +339,6 @@ async function cmdService(pos, flags) {
   }
   process.exitCode = 1
   return out({ ok: false, message: `旧服务已停（stopped=${stopped}）但新服务握手超时（spawn pid=${child.pid}）。手动起：foreman serve --daemon；看日志：cat ${cfg.service.logFile}` })
-}
-
-
-
-async function cmdTasks(pos, flags) {
-  const cfg = loadConfig(flags.config)
-  const result = await sessionTasks(makeCtx(cfg))
-  if (flags.json) return out(result)
-  process.stdout.write(formatSessionTasks(result))
 }
 
 
@@ -556,13 +479,10 @@ async function cmdSession(pos, flags) {
     if (!r.ok) throw new Error(`${r.error}：${r.message ?? ""}`)
     return out(r)
   }
-  if (action !== "open") throw new Error("用法：foreman session open --role <岗位名> [--task <已存在的task名称>] --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径> [--notify <结论回投会话>]\n       foreman session history <会话名|sess_会话id> [--max-chars <字数>]\n       foreman session archive <会话名|convId>")
-  // --task 可选（2026-12-11 用户令）：给了就必须已存在（正交：先 task new，session open 只做关联）。
-  const taskName = strFlag(flags.task)
+  if (action !== "open") throw new Error("用法：foreman session open --role <岗位名> --repo <worktree绝对路径>|--cwd <普通目录绝对路径> --task-file <任务包绝对路径> [--notify <结论回投会话>]\n       foreman session history <会话名|sess_会话id> [--max-chars <字数>]\n       foreman session archive <会话名|convId>")
   const r = await callRaw(await resolvePort(cfg), {
     id: "cli", cmd: "session open",
     role: strFlag(flags.role) || "coder",
-    task: taskName,
     repo: strFlag(flags.repo),
     cwd: strFlag(flags.cwd),
     taskFile: strFlag(flags["task-file"]),
@@ -792,7 +712,6 @@ session
   .command("open")
   .description("开独立工作会话（收工结论自动进 Inbox 投给发起方）")
   .requiredOption("--role <岗位名>", "岗位=~/.foreman/agents/<岗位名>.md（外置，运行时可加）")
-  .option("--task <已存在的task名称>", "关联 task（正交：先 task new --memo <Goal>）")
   .option("--repo <worktree绝对路径>", "worktree 路径（编码岗）")
   .option("--cwd <普通目录绝对路径>", "现成目录（reviewer/researcher/acceptance）")
   .requiredOption("--task-file <任务包绝对路径>", "任务包文件")
@@ -815,57 +734,6 @@ program
   .requiredOption("--text <续说内容>", "续说内容")
   .description("把审查意见等续说给既有工作会话（输入排队立即返回）")
   .action((target, opts, cmd) => cmdSteer([target], { ...program.opts(), ...cmd.opts() }))
-
-program
-  .command("report")
-  .description("task report 别名：主动把结论推一条进 Inbox（投给发起方）")
-  .option("--text <结论>", "结论正文")
-  .option("--file <结论文档>", "结论文档路径")
-  .option("--session <会话名|convId>", "会话身份（默认从 HERDR_PANE_ID 解析）")
-  .action((opts, cmd) => cmdTaskReport([], { ...program.opts(), ...cmd.opts() }))
-
-const task = program.command("task").description("显式 task 账本：一个 task 串多个 agent 会话（Goal 必填，落库重启不失效）")
-task
-  .command("new <名称>")
-  .requiredOption("--memo <Goal 一句话目标>", "Goal（必填）")
-  .option("--agent <会话名>", "预绑 agent（可选）")
-  .description("创建 task")
-  .action((name, opts, cmd) => cmdTask(["new", name], { ...program.opts(), ...cmd.opts() }))
-task
-  .command("memo <名称>")
-  .requiredOption("--text <备忘>", "备忘内容")
-  .description("更新 memo（重启不失效）")
-  .action((name, opts, cmd) => cmdTask(["memo", name], { ...program.opts(), ...cmd.opts() }))
-task
-  .command("bind <名称>")
-  .option("--agent <会话名>", "要绑的 agent 会话")
-  .description("把 agent 绑进 task")
-  .action((name, opts, cmd) => cmdTask(["bind", name], { ...program.opts(), ...cmd.opts() }))
-task
-  .command("unbind <名称>")
-  .option("--agent <会话名>", "要解绑的 agent 会话")
-  .description("从 task 解绑 agent")
-  .action((name, opts, cmd) => cmdTask(["unbind", name], { ...program.opts(), ...cmd.opts() }))
-task
-  .command("list")
-  .option("--state <open|closed>", "按状态过滤")
-  .description("列出 task")
-  .action((opts, cmd) => cmdTask(["list"], { ...program.opts(), ...cmd.opts() }))
-task
-  .command("show <名称>")
-  .description("看单个 task")
-  .action((name, opts, cmd) => cmdTask(["show", name], { ...program.opts(), ...cmd.opts() }))
-task
-  .command("close <名称>")
-  .description("一键收摊：串联关闭全部绑定 agent；memo 留档")
-  .action((name, opts, cmd) => cmdTask(["close", name], { ...program.opts(), ...cmd.opts() }))
-task
-  .command("report")
-  .option("--text <结论>", "结论正文")
-  .option("--file <结论文档>", "结论文档路径")
-  .option("--session <会话名|convId>", "会话身份（默认从 HERDR_PANE_ID 解析）")
-  .description("主动把结论推一条进 Inbox（投给发起方；与轮询同源指纹免重）")
-  .action((opts, cmd) => cmdTask(["report"], { ...program.opts(), ...cmd.opts() }))
 
 const build = program.command("build").description("目录级构建互斥锁")
 build
@@ -900,12 +768,6 @@ program
   .option("--timeout <分钟>", "等安全窗口的时长（默认 120 分钟）", Number)
   .description("重启服务")
   .action((opts, cmd) => cmdService(["restart"], { ...program.opts(), ...cmd.opts() }))
-
-program
-  .command("tasks")
-  .option("--json", "输出 JSON")
-  .description("已分配会话的实时状态与父子树")
-  .action((opts, cmd) => cmdTasks([], { ...program.opts(), ...cmd.opts() }))
 
 program
   .command("sessions")

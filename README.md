@@ -54,11 +54,10 @@ node scripts/publish.mjs --allow-dirty   # 有未提交改动也照发（默认�
 dws list / status <会话> / info <会话> / send <会话> "..." / open --name <名>
 dws doctor
 
-# foreman（接单编排）
+# foreman（会话编排与常驻服务）
 foreman doctor
-foreman run --dry-run --once
-foreman run --once
-foreman tasks / retry <仓库> <单号>
+foreman sessions
+foreman status
 
 # gitea（REST）
 gitea issue-view 255 --repo yyzl/win-ai-harness

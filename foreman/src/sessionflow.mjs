@@ -39,18 +39,6 @@ export async function openWorkSession(ctx, req = {}) {
   if (repoFlag && !fs.existsSync(path.join(repoDir, ".git"))) {
     throw new Error(`repo 不是 git 仓库/worktree（缺 .git）：${repoDir}。把已建好的 worktree 绝对路径传给 session open`)
   }
-  // 关联 task（可选，2026-12-11 用户令：--task 不是必要条件）：给了就必须已存在
-  // （正交：先 foreman task new --memo "<Goal>"，session open 只做关联）；不给就是无主会话。
-  const taskName = String(req.task ?? "").trim()
-  if (taskName) {
-    if (typeof ctx.tasks?.get !== "function") {
-      throw new Error("task 账本不可用（ctx.tasks 缺失），无法关联 task")
-    }
-    if (!ctx.tasks.get(taskName)) {
-      throw new Error(`task 不存在：${taskName}。先 foreman task new ${taskName} --memo "<Goal>" 创建，再 session open --task ${taskName} 关联`)
-    }
-  }
-
   const { session } = ctx
   if (typeof session?.openNew !== "function") {
     throw Object.assign(new Error("会话适配器没有 openNew，起不了工作会话"), { code: "no-session-adapter" })
@@ -58,7 +46,7 @@ export async function openWorkSession(ctx, req = {}) {
 
   const taskPackage = fs.readFileSync(taskFile, "utf8").trim()
   if (!taskPackage) throw new Error(`任务包文件是空的：${taskFile}`)
-  const slug = taskName ? taskName.replace(/[^\w.-]+/g, "-") : String(Date.now())
+  const slug = String(Date.now())
   const pad = (n) => String(n).padStart(2, "0")
   const at = new Date()
   const stamp = `${pad(at.getHours())}${pad(at.getMinutes())}`
@@ -115,15 +103,6 @@ export async function openWorkSession(ctx, req = {}) {
     role,
   })
   if (ctx.state?.watchers) ctx.state.watchers.set(convId, { ...saved, source: "work" })
-  // 会话自动挂进关联的 task（agent 维度）
-  if (typeof ctx.tasks?.bind === "function") {
-    try {
-      const t = ctx.tasks.bind(taskName, { agent: name })
-      ctx.log?.("task " + taskName + " 已挂 agent：" + name + "（现 " + t.agents.length + " 个）")
-    } catch (e) {
-      ctx.log?.("task bind 失败（不影响会话）：" + (e?.message ?? e))
-    }
-  }
   ctx.log?.(`工作会话已开（${role}）：${name} → ${convId}（已挂 watch，收工结论 → ${notifyTo || "router"}）`)
-  return { ok: true, convId, name, role, promptFile, taskFile: taskFile, repo: repoDir, task: taskName, watch: saved }
+  return { ok: true, convId, name, role, promptFile, taskFile: taskFile, repo: repoDir, watch: saved }
 }

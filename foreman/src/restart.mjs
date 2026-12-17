@@ -5,38 +5,27 @@
 // （pollers/排队投递/执行链），在跑会话照样被「跟丢」。所以重启前必须等一个
 // 没有 running 会话的窗口；有在跑会话就拒绝并列出会话名，或者 --wait 等窗口。
 //
-// 判定输入就是 `foreman tasks --json` 的结果（sessionTasks），与巡检看到的一致。
-import { sessionTasks } from "./tasktree.mjs"
+// 判定输入是载体 runningMap 快照（sessionsSnapshot）：在跑会话的键/名清单。
 
-// 从 tasks 会话树里挑出在跑的会话（含会话名/角色/工单键，拒绝时列清单用）。
-export function runningSessions(tasksResult) {
-  const out = []
-  const visit = (nodes) => {
-    for (const node of nodes ?? []) {
-      if (node?.state === "running") {
-        out.push({
-          convId: String(node.convId ?? ""),
-          name: String(node.name ?? ""),
-          roleName: String(node.roleName ?? ""),
-          issueKey: String(node.issueKey ?? ""),
-        })
-      }
-      visit(node?.children ?? [])
-    }
-  }
-  visit(tasksResult?.sessions ?? [])
-  return out
+// 从快照里挑出在跑会话（拒绝重启时列清单用）。
+export function runningSessions(snapshot) {
+  return (snapshot?.running ?? []).map((x) => ({
+    convId: String(x?.convId ?? ""),
+    name: String(x?.name ?? ""),
+    roleName: String(x?.roleName ?? ""),
+    issueKey: String(x?.issueKey ?? ""),
+  }))
 }
 
 // 重启判定：无 running 会话才算安全。状态源不可用（carrier 读不到）不拦——
 // 按票面口径只认「有 running 即拒绝」，但把 statusSource/statusError 带出去供 CLI 提示。
-export function safeRestartDecision(tasksResult) {
-  const running = runningSessions(tasksResult)
+export function safeRestartDecision(snapshot) {
+  const running = runningSessions(snapshot)
   return {
     safe: running.length === 0,
     running,
-    statusSource: String(tasksResult?.statusSource ?? "unavailable"),
-    statusError: String(tasksResult?.statusError ?? ""),
+    statusSource: String(snapshot?.statusSource ?? "unavailable"),
+    statusError: String(snapshot?.statusError ?? ""),
   }
 }
 
@@ -59,8 +48,23 @@ export async function waitForSafeWindow({
   }
 }
 
-// tasks --json 一轮（CLI 用）：构造最小 ctx 只为读账本与载体状态。
-export async function tasksSnapshot(cfg, log = () => {}) {
+// runningMap 快照一轮（CLI 用）：构造最小 ctx 只为读载体状态。
+export async function sessionsSnapshot(cfg, log = () => {}) {
   const { makeSessionAdapter } = await import("./workflow/adapters/session.mjs")
-  return sessionTasks({ cfg, session: makeSessionAdapter(cfg, { log }) })
+  const adapter = makeSessionAdapter(cfg, { log })
+  try {
+    const map = await adapter.runningMap()
+    const seen = new Set()
+    const running = []
+    for (const [key, shape] of Object.entries(map ?? {})) {
+      if (shape?.running !== true) continue
+      const name = String(shape?.title ?? key)
+      if (seen.has(name)) continue
+      seen.add(name)
+      running.push({ convId: String(key), name, roleName: "", issueKey: "" })
+    }
+    return { ok: true, statusSource: "runningMap", statusError: "", running }
+  } catch (e) {
+    return { ok: true, statusSource: "unavailable", statusError: String(e?.message ?? e).slice(0, 160), running: [] }
+  }
 }

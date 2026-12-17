@@ -8,7 +8,7 @@
 | --- | --- |
 | **工作会话** | `session open` 开独立工作会话（yolo 不卡审批），收工结论自动经 Inbox 投回发起方；`session history` / `session archive` / `steer` 续说与收口 |
 | **常驻服务** | `serve` / `stop` / `ping` / `status`；HTTP 单通道同时提供 CLI RPC 与控制台页面；`watch` 登记监听，`poll` 立刻跑一轮 |
-| **外发与任务** | `send`（邮件 / 飞书 / 微信，经 Outbox 持久投递）、`task` 账本、`inbox` / `outbox`、`worker run`、`build run` 目录级构建互斥锁、`service restart`、`doctor` |
+| **外发与队列** | `send`（邮件 / 飞书 / 微信，经 Outbox 持久投递）、`inbox` / `outbox`、`worker run`、`build run` 目录级构建互斥锁、`service restart`、`doctor` |
 
 执行载体（配置 `agent`）：`noop` = 不开会话（默认）；`dws` = 豆包桌面端；`zcode` = ZCode CLI（TUI 常驻 herdr 窗格，可围观/插手/批权限）。
 
@@ -26,14 +26,11 @@ foreman session history <target> [--max-chars <N>]
 foreman session archive <target>
 foreman steer <会话名|convId> --text <续说内容>
 foreman orch show
-foreman report --text <结论> [--file <文档>] [--session <会话>]
-foreman task new <名称> --memo "<Goal>" [--agent <会话名>]
-foreman task memo|bind|unbind|list|show|close|report …
 foreman build run --cmd "<构建/测试命令>" [--cwd <目录>] [--wait-minutes 90] [--session <名>]
 foreman send --type mail|lark|feishu|wechat …
 foreman outbox list|run | foreman inbox list | foreman worker run
 foreman service restart [--safe] [--wait] [--timeout <分钟>]
-foreman tasks [--json] | foreman sessions
+foreman sessions
 foreman help
 ```
 

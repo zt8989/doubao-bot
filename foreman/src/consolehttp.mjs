@@ -13,7 +13,6 @@ import fs from "node:fs"
 import http from "node:http"
 import path from "node:path"
 import { Book } from "./book.mjs"
-import { sessionTasks } from "./tasktree.mjs"
 import { createChatStreamSource } from "./chatstream.mjs"
 
 const MAX_BODY = 1 << 20
@@ -239,32 +238,7 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
       runningSessions,
     })
     if (day) return snapshot
-    // 当前任务页与 CLI 共用同一份会话树；历史日期仍按事件回放展示旧工单视图。
-    // 复用上面已读的侧边栏，避免一次快照触发两次载体查询。
-    const tree = await sessionTasks({
-      cfg: ctx.cfg,
-      session: {
-        runningMap: async () => {
-          if (runningSessions === null) throw new Error("载体侧边栏状态不可用")
-          return runningSessions
-        },
-      },
-    })
-    return {
-      ...snapshot,
-      sessions: tree.sessions,
-      summary: tree.summary,
-      sessionStatus: { source: tree.statusSource, error: tree.statusError },
-      stats: {
-        ...snapshot.stats,
-        tasks: tree.summary.sessions,
-        working: tree.summary.runningWorkers,
-        prOpen: tree.summary.prOpenIssues,
-        unresolved: tree.summary.unresolvedIssues,
-        taskLabel: "当前分配会话",
-        workingLabel: "真实运行",
-      },
-    }
+    return snapshot
   }
 
   const server = http.createServer(async (req, res) => {
@@ -363,37 +337,6 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
         // rpcClient：调用方地址（127.0.0.1=本机 CLI/控制台；非回环=远端 HTTP 调用方）。
         // stop 这类高危命令的审计要用——2026-12-11 服务被 stop RPC 干净退出却查不到调用方。
         const r = await onRpc({ ...body, rpcClient: req.socket?.remoteAddress ?? "" })
-        return sendJson(res, 200, r)
-      }
-
-      if (pathname === "/api/task-ledger") {
-        // Task 账本（agent_tasks 表）：GET 列表；POST 按 op 转发到 task RPC（close 串联收摊在 RPC 里）。
-        if (req.method === "GET") {
-          if (typeof onRpc !== "function") return sendJson(res, 501, { ok: false, error: "rpc_not_enabled" })
-          return sendJson(res, 200, await onRpc({ id: "http-task-ledger", cmd: "task list" }))
-        }
-        if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" })
-        if (typeof onRpc !== "function") return sendJson(res, 501, { ok: false, error: "rpc_not_enabled" })
-        let body
-        try {
-          body = await readBody(req)
-        } catch (e) {
-          return sendJson(res, 400, { ok: false, error: e.code || "bad_request", message: e.message })
-        }
-        const opMap = { new: "task new", memo: "task memo", bind: "task bind", unbind: "task unbind", close: "task close", show: "task show" }
-        const cmd = opMap[String(body?.op ?? "")]
-        if (!cmd) return sendJson(res, 400, { ok: false, error: "bad_op", message: "op 只支持 new|memo|bind|unbind|close|show" })
-        const r = await onRpc({
-          id: `http-task-${body.op}`,
-          cmd,
-          name: String(body?.name ?? "").trim(),
-          memo: body?.memo ?? body?.text ?? "",
-          agent: String(body?.agent ?? "").trim(),
-          issue: String(body?.issue ?? "").trim(),
-          issues: body?.issues ?? "",
-          agents: body?.agents ?? "",
-          state: String(body?.state ?? "").trim(),
-        })
         return sendJson(res, 200, r)
       }
 

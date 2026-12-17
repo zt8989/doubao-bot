@@ -28,7 +28,7 @@ const STATE_LABEL = {
 const THEME_KEY = "foreman-theme"
 const SIDEBAR_KEY = "foreman-sidebar-collapsed"
 // 视图清单（hash 路由用）：与侧栏导航一一对应，#/<id> 即对应视图，刷新与前进后退都能恢复。
-const VIEWS = ["chat", "inbox", "outbox", "tasks", "sessions", "schedules", "projects", "im", "operations"]
+const VIEWS = ["chat", "inbox", "outbox", "sessions", "schedules", "projects", "im", "operations"]
 const viewFromHash = () => {
   const m = /^#\/([a-z]+)$/.exec(location.hash || "")
   return m && VIEWS.includes(m[1]) ? m[1] : ""
@@ -114,9 +114,6 @@ function navIcon(id) {
   if (id === "outbox") {
     return html`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v14H4zM4 14h4l2 3h4l2-3h4M12 11V4M9 7l3-3 3 3"/></svg>`
   }
-  if (id === "tasks") {
-    return html`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>`
-  }
   if (id === "schedules") {
     return html`<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2M8 2l-2 2M16 2l2 2"/></svg>`
   }
@@ -146,7 +143,6 @@ class FmSidebar extends LitElement {
     const views = [
       { id: "inbox", label: "Inbox" },
       { id: "outbox", label: "Outbox" },
-      { id: "tasks", label: "Tasks" },
       { id: "sessions", label: "Sessions" },
       { id: "schedules", label: "Schedule" },
       { id: "projects", label: "项目" },
@@ -222,11 +218,8 @@ class FmSidebar extends LitElement {
 /* ---------------- 顶栏 ---------------- */
 class FmHead extends LitElement {
   static properties = {
-    data: { attribute: false },
     mode: { type: String },
     error: { type: String },
-    day: { type: String },
-    today: { type: String },
     view: { type: String },
     chatState: { attribute: false },
     // 手机端 Chat 两级：chatInto=true 已进入二级聊天页——顶栏整条换成「← + 会话标题 + 主题」。
@@ -248,8 +241,6 @@ class FmHead extends LitElement {
     emit(this, "chat-refresh")
   }
   render() {
-    const d = this.data
-    const historical = Boolean(this.day && this.day !== this.today)
     const cs = this.chatState || {}
     const chatStatusText = cs.running ? "处理中" : cs.pending ? "等待 Worker" : "已连接"
     const chatStatusClass = cs.running || cs.pending ? "is-running" : ""
@@ -265,7 +256,7 @@ class FmHead extends LitElement {
               <h2>Chat</h2>
             </div>`
           : html`<div class="topbar-title">
-              <h2>${({ inbox: "Inbox", outbox: "Outbox", tasks: "Tasks", sessions: "智能体会话", schedules: "Schedule", projects: "项目与工程", im: "IM 通道", operations: "操作日志" })[this.view] || "Foreman"}</h2>
+              <h2>${({ inbox: "Inbox", outbox: "Outbox", sessions: "智能体会话", schedules: "Schedule", projects: "项目与工程", im: "IM 通道", operations: "操作日志" })[this.view] || "Foreman"}</h2>
             </div>`}
         <div class="meta">
           ${this.view === "chat" ? html`
@@ -274,23 +265,6 @@ class FmHead extends LitElement {
               ${cs.loading ? "刷新中…" : "刷新"}
             </button>
           ` : ""}
-          ${this.view === "tasks" ? html`<span class="meta-item day-wrap">
-            <span class="day-label">看哪天</span>
-            <input
-              class="date-pick"
-              type="date"
-              max=${this.today || ""}
-              .value=${this.day || this.today || ""}
-              @change=${(e) => emit(this, "day-set", { day: e.target.value })}
-            />
-            <button
-              class=${"ghost day-today" + (historical ? "" : " is-placeholder")}
-              ?disabled=${!historical}
-              aria-hidden=${historical ? "false" : "true"}
-              tabindex=${historical ? "0" : "-1"}
-              @click=${() => emit(this, "day-set", { day: "" })}
-            >回到今天</button>
-          </span>` : ""}
           ${this.view !== "chat" && this.agent ? html`<span class="meta-item agent-wrap" title="执行载体：noop 不开会话，豆包/zcode 真正干活；切换写回配置并当场生效">
             <span class="day-label">载体</span>
             <span class="agent-switch">
@@ -311,34 +285,6 @@ class FmHead extends LitElement {
         <div class="topbar-title chat-title"><h2>${this.chatTitle || "Chat"}</h2></div>
         <fm-theme-switch class="chat-theme" .mode=${this.mode}></fm-theme-switch>
       </header>`
-  }
-}
-
-/* ---------------- 指标卡 ---------------- */
-class FmStats extends LitElement {
-  static properties = { stats: { attribute: false }, scope: { type: String } }
-  createRenderRoot() {
-    return this
-  }
-  render() {
-    const s = this.stats || {}
-    const scope = this.scope || "今日"
-    const cards = [
-      { label: s.taskLabel || `${scope} 分配任务`, value: s.tasks, sub: `历史累计 ${s.historyTasks ?? 0} 单`, accent: "accent-cyan" },
-      { label: s.workingLabel || "进行中", value: s.working, sub: s.unresolved === undefined ? `已出 PR ${s.prOpen ?? 0}` : `未收口 ${s.unresolved} · PR 待处理 ${s.prOpen ?? 0}`, accent: "accent-green" },
-      { label: `${scope} PR`, value: s.prs, sub: `历史 ${s.historyPrs ?? 0} 条 · 新增 ${s.newPrs ?? 0}`, accent: "accent-cyan" },
-    ]
-    return html`
-      <section class="stats">
-        ${cards.map(
-          (c) => html`
-            <div class="stat ${c.accent}">
-              <div class="stat-label">${c.label}</div>
-              <div class="stat-value">${String(c.value ?? 0)}</div>
-              <div class="stat-sub">${c.sub}</div>
-            </div>`
-        )}
-      </section>`
   }
 }
 
@@ -391,324 +337,6 @@ class FmPagination extends LitElement {
           <button class="ghost page-btn" ?disabled=${page >= pages} @click=${() => this.go(page + 1)}>下一页</button>
         </div>
       </div>`
-  }
-}
-
-/* ---------------- 今日任务（可展开看每个节点的详情） ---------------- */
-/* ---------------- Task 账本：一个 task 串多个 agent 与多张工单，一键收摊 ---------------- */
-class FmTaskLedger extends LitElement {
-  static properties = {
-    tasks: { attribute: false },
-    busy: { type: String },
-    error: { type: String },
-    note: { type: String },
-  }
-  createRenderRoot() {
-    return this
-  }
-  constructor() {
-    super()
-    this.tasks = []
-    this.busy = ""
-    this.error = ""
-    this.note = ""
-    this._timer = null
-  }
-  connectedCallback() {
-    super.connectedCallback()
-    this.load()
-    this._timer = setInterval(() => this.load(), 15000)
-  }
-  disconnectedCallback() {
-    clearInterval(this._timer)
-    super.disconnectedCallback()
-  }
-  val(name) {
-    return this.querySelector(`[data-task-field="${name}"]`)
-  }
-  rowVal(name) {
-    return this.querySelector(`[data-task-row="${name}"]`)
-  }
-  async load() {
-    if (this.busy) return
-    try {
-      const res = await fetch("/api/task-ledger", { cache: "no-store" })
-      const body = await res.json()
-      if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`)
-      this.tasks = body.tasks || []
-      this.error = ""
-    } catch (e) {
-      this.error = `拿不到 task 账本：${e.message}`
-    }
-  }
-  async act(payload, busyLabel, noteText) {
-    if (this.busy) return
-    this.busy = busyLabel
-    this.error = ""
-    this.note = ""
-    try {
-      const res = await fetch("/api/task-ledger", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      })
-      const body = await res.json()
-      if (!res.ok || body.ok === false) throw new Error(body.message || body.error || `HTTP ${res.status}`)
-      this.note = noteText
-      await this.load()
-    } catch (e) {
-      this.error = `${busyLabel}失败：${e.message}`
-    } finally {
-      this.busy = ""
-    }
-  }
-  create() {
-    const name = (this.val("new-name")?.value || "").trim()
-    if (!name || this.busy) return
-    this.act(
-      {
-        op: "new",
-        name,
-        memo: (this.val("new-memo")?.value || "").trim(),
-        issues: (this.val("new-issue")?.value || "").trim(),
-      },
-      "新建",
-      `task ${name} 已建`,
-    ).then(() => {
-      const f = this.val("new-name")
-      if (f) {
-        f.value = ""
-        this.val("new-memo").value = ""
-        this.val("new-issue").value = ""
-      }
-    })
-  }
-  close(t) {
-    if (this.busy) return
-    const agents = (t.agents || []).length
-    const issues = (t.issues || []).length
-    if (!confirm(`收摊「${t.name}」将串联关闭 ${agents} 个 agent（打断进程 + 关 herdr workspace）与 ${issues} 张工单（gitea close），memo 留档。确认？`)) return
-    this.act({ op: "close", name: t.name }, "收摊", `task ${t.name} 已收摊`).then(() => {
-      if (this.note && this.error === "") this.note = `${this.note}（agent 关 ${t.agents.length}、工单关 ${t.issues.length}；失败项见服务日志）`
-    })
-  }
-  saveMemo(t) {
-    const input = this.rowVal(`memo-${t.name}`)
-    const memo = (input?.value ?? "").trim()
-    if (memo === (t.memo || "").trim()) return
-    this.act({ op: "memo", name: t.name, memo }, "存备忘", `task ${t.name} 备忘已更新`)
-  }
-  bind(t, what) {
-    const input = this.rowVal(`bind-${t.name}-${what}`)
-    const v = (input?.value || "").trim()
-    if (!v || this.busy) return
-    this.act({ op: "bind", name: t.name, [what]: v }, `挂${what === "agent" ? " agent" : "工单"}`, `已挂到 ${t.name}`).then(() => {
-      if (input) input.value = ""
-    })
-  }
-  unbind(t, what, v) {
-    if (this.busy) return
-    this.act({ op: "unbind", name: t.name, [what]: v }, "解绑", `已从 ${t.name} 解绑 ${v}`)
-  }
-  render() {
-    const open = this.tasks.filter((t) => t.state === "open")
-    const closed = this.tasks.filter((t) => t.state !== "open")
-    return html`
-      <section class="panel task-ledger">
-        <div class="panel-head">
-          <h2>Task 账本</h2>
-          <div class="panel-side"><span class="hint">一个 task 串多个 agent 会话与多张工单；收摊 = 串联关闭全部绑定 agent（打断进程 + 关 herdr workspace）与工单。memo/绑定关系落库，重启不失效。</span></div>
-        </div>
-        ${this.error ? html`<div class="sched-error">${this.error}</div>` : ""}
-        ${this.note ? html`<div class="sched-note schedule-message">${this.note}</div>` : ""}
-        <div class="ledger-new">
-          <input data-task-field="new-name" placeholder="task 名称（如：147-缺省位反转）" spellcheck="false" />
-          <input data-task-field="new-memo" placeholder="一句话目标（memo）" spellcheck="false" />
-          <input data-task-field="new-issue" placeholder="工单 repo#N（可逗号多个）" spellcheck="false" />
-          <button class="ghost" ?disabled=${this.busy !== ""} @click=${() => this.create()}>${this.busy === "新建" ? "建中…" : "建 task"}</button>
-        </div>
-        ${open.length
-          ? html`
-              <div class="table-wrap">
-                <table class="tasks ledger-table">
-                  <tbody>
-                    ${open.map(
-                      (t) => html`
-                        <tr>
-                          <td class="ledger-name">
-                            <span class="ledger-title">${t.name}</span>
-                            <span class=${"badge " + (t.state === "open" ? "working" : "done")}>${t.state}</span>
-                          </td>
-                          <td class="ledger-memo">
-                            <input
-                              data-task-row="memo-${t.name}"
-                              .value=${t.memo || ""}
-                              placeholder="（无备忘）"
-                              spellcheck="false"
-                              @keydown=${(e) => e.key === "Enter" && this.saveMemo(t)}
-                            />
-                            <button class="ghost" ?disabled=${this.busy !== ""} @click=${() => this.saveMemo(t)}>存</button>
-                          </td>
-                          <td class="ledger-binds">
-                            <span class="hint">agent：</span>
-                            ${(t.agents || []).length
-                              ? t.agents.map(
-                                  (a) => html`<span class="ledger-chip"
-                                    >${a}<button class="ledger-x" title="解绑" ?disabled=${this.busy !== ""} @click=${() => this.unbind(t, "agent", a)}>×</button></span
-                                  >`,
-                                )
-                              : html`<span class="hint">—</span>`}
-                            <input data-task-row="bind-${t.name}-agent" placeholder="挂 agent…" spellcheck="false" @keydown=${(e) => e.key === "Enter" && this.bind(t, "agent")} />
-                          </td>
-                          <td class="ledger-binds">
-                            <span class="hint">工单：</span>
-                            ${(t.issues || []).length
-                              ? t.issues.map(
-                                  (i) => html`<span class="ledger-chip"
-                                    >${i}<button class="ledger-x" title="解绑" ?disabled=${this.busy !== ""} @click=${() => this.unbind(t, "issue", i)}>×</button></span
-                                  >`,
-                                )
-                              : html`<span class="hint">—</span>`}
-                            <input data-task-row="bind-${t.name}-issue" placeholder="挂工单 repo#N…" spellcheck="false" @keydown=${(e) => e.key === "Enter" && this.bind(t, "issue")} />
-                          </td>
-                          <td class="ledger-act">
-                            <button class="ghost ledger-close" ?disabled=${this.busy !== ""} @click=${() => this.close(t)}
-                              >${this.busy === "收摊" ? "收摊中…" : "一键收摊"}</button
-                            >
-                          </td>
-                        </tr>
-                      `,
-                    )}
-                  </tbody>
-                </table>
-              </div>`
-          : html`<div class="empty"><div class="empty-title">还没有开着的 task</div><div class="empty-sub">上面建一个；router 派单时也会 task new 并把 agent/工单挂进来</div></div>`}
-        ${closed.length
-          ? html`<div class="ledger-closed">
-              <div class="hint">已收摊 ${closed.length} 个：${closed.map((t) => t.name).join("、")}</div>
-            </div>`
-          : ""}
-      </section>`
-  }
-}
-
-class FmTasks extends LitElement {
-  static properties = {
-    tasks: { attribute: false },
-    sessions: { attribute: false },
-    summary: { attribute: false },
-    isToday: { type: Boolean },
-    scope: { type: String },
-    page: { type: Number },
-  }
-  createRenderRoot() {
-    return this
-  }
-  sessionTask(node) {
-    return (this.tasks || []).find((t) => t.key === node.issueKey) || null
-  }
-  sessionRow(node, depth = 0, connector = "") {
-    const task = this.sessionTask(node)
-    const issueKeys = [...new Set([node.issueKey, ...Object.keys(node.issueStates || {})].filter(Boolean))]
-    const stateClass = { running: "working", idle: "planned", gone: "failed", unknown: "unknown" }[node.state] || "unknown"
-    const detailKey = task ? `${task.repo}#${task.number}` : ""
-    return html`
-      <tr class="session-row">
-        <td class="session-cell" title=${node.name || ""}>
-          <span class="session-name" style=${`padding-left: ${depth * 20}px`}>
-            <span class="tree-connector">${connector}</span><span>${node.name || "未命名会话"}</span>
-          </span>
-        </td>
-        <td class="session-role">${node.roleName || "—"}</td>
-        <td><span class=${"badge " + stateClass}>${STATE_LABEL[node.state] || node.state}</span></td>
-        <td class="branch-cell" title=${issueKeys.join(", ")}>${issueKeys.length ? issueKeys.join(", ") : "—"}</td>
-        <td>${node.issueState ? html`<span class=${"badge " + node.issueState}>${STATE_LABEL[node.issueState] || node.issueState}</span>` : "—"}</td>
-        <td class="branch-cell">${node.prKey ? `${node.prKey} · ${node.prMerged ? "已合并" : "待合并"}` : "—"}</td>
-      </tr>
-      ${(node.children || []).map((child, index, children) =>
-        this.sessionRow(child, depth + 1, index === children.length - 1 ? "└─ " : "├─ "))}`
-  }
-  sessionsView() {
-    const roots = this.sessions || []
-    const paged = pageSlice(roots, this.page)
-    if (!roots.length) {
-      return html`<div class="empty">
-        <div class="empty-title">当前还没有分配会话</div>
-        <div class="empty-sub">编排、编码、补派与合并会话会按父子关系显示在这里</div>
-      </div>`
-    }
-    return html`
-      <div class="table-wrap">
-        <table class="tasks session-table">
-          <thead><tr>
-            <th class="col-session">会话</th>
-            <th class="col-role">角色</th>
-            <th class="col-state">真实状态</th>
-            <th>工单</th>
-            <th class="col-issue-state">工单状态</th>
-            <th class="col-pr">PR</th>
-          </tr></thead>
-          <tbody>${paged.rows.map((node) => this.sessionRow(node))}</tbody>
-        </table>
-      </div>
-      <fm-pagination scope="tasks" .page=${paged.page} .total=${paged.total} .pageSize=${PAGE_SIZE}></fm-pagination>`
-  }
-  render() {
-    const rows = this.tasks || []
-    const sessionMode = this.isToday === true && Array.isArray(this.sessions)
-    const summary = this.summary || {}
-    const paged = pageSlice(rows, this.page)
-    const scope = this.scope || "今日"
-    return html`
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Tasks</h2>
-          <div class="panel-side">
-            <span class="hint">${sessionMode
-              ? `${summary.sessions ?? 0} 会话 · 真实运行 ${summary.runningWorkers ?? 0} · 未收口 ${summary.unresolvedIssues ?? 0}`
-              : rows.length ? `${rows.length} 条` : "暂无"}</span>
-          </div>
-        </div>
-        ${sessionMode ? this.sessionsView() : rows.length
-          ? html`
-              <div class="table-wrap">
-                <table class="tasks">
-                  <thead>
-                    <tr>
-                      <th class="col-id">工单</th>
-                      <th>标题</th>
-                      <th class="col-state">状态</th>
-                      <th class="col-branch">分支</th>
-                      <th class="col-try">尝试</th>
-                      <th class="col-time">更新</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${paged.rows.map((t) => {
-                      return html`
-                        <tr>
-                          <td class="id-cell">
-                            ${t.url
-                              ? html`<a class="id-link" href=${t.url} target="_blank" rel="noopener"
-                                  ><span class="repo">${t.repo}#</span><span>${t.number}</span></a>`
-                              : html`<span class="repo">${t.repo}#</span><span>${t.number}</span>`}
-                          </td>
-                          <td class="title-cell" title=${t.title || ""}>${t.title || "（无标题）"}</td>
-                          <td><span class="badge ${t.state}">${STATE_LABEL[t.state] || t.state}</span></td>
-                          <td class="branch-cell" title=${t.branch || ""}>${t.branch || "—"}</td>
-                          <td class="try-cell">${t.attempts ? `#${t.attempts}` : "—"}</td>
-                          <td class="time-cell">${t.updatedAtClock || "—"}</td>
-                        </tr>`
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <fm-pagination scope="tasks" .page=${paged.page} .total=${paged.total} .pageSize=${PAGE_SIZE}></fm-pagination>`
-          : html`
-              <div class="empty">
-                <div class="empty-title">今天还没有分配到任务</div>
-              </div>`}
-      </section>`
   }
 }
 
@@ -1295,7 +923,7 @@ class FmSessionMenu extends LitElement {
           </button>`)}
         ${rows.length ? "" : html`<div class="menu-empty">还没有会话留痕；zcode 载体派单后出现在这里</div>`}
         <div class="menu-nav">
-          ${[["inbox", "Inbox"], ["tasks", "Tasks"], ["sessions", "Sessions"], ["schedules", "Schedule"], ["operations", "日志"]].map(([id, label]) => html`
+          ${[["inbox", "Inbox"], ["sessions", "Sessions"], ["schedules", "Schedule"], ["operations", "日志"]].map(([id, label]) => html`
             <button class="menu-chip" @click=${() => emit(this, "view-set", { view: id })}>${label}</button>`)}
         </div>
       </section>`
@@ -1765,7 +1393,6 @@ class FmConsole extends LitElement {
     outboxBusy: { type: String },
     inboxError: { type: String },
     outboxError: { type: String },
-    taskPage: { type: Number },
     opFilter: { type: String },
     opPage: { type: Number },
     agentSessions: { attribute: false },
@@ -1815,7 +1442,7 @@ class FmConsole extends LitElement {
     this.projectsError = ""
     this.projectsNote = ""
     this.projectsWarnings = []
-    // Chat 是默认工作台；原有 Inbox / Outbox / Tasks 保留为运维视图。
+    // Chat 是默认工作台；Inbox / Outbox 等保留为运维视图。
     // 刷新/分享链接恢复视图：hash 是 #/<视图> 时直接落到对应视图（无 hash 默认 chat）。
     this.view = viewFromHash() || "chat"
     try {
@@ -1839,18 +1466,11 @@ class FmConsole extends LitElement {
     // 执行载体（noop | dws | zcode）：顶栏切换，写回配置并热生效。
     this.agent = ""
     this.agentBusy = false
-    this.taskPage = 1
     this.opFilter = "all"
     this.opPage = 1
     this.schedBusy = ""
     this.schedError = ""
     this.schedNote = ""
-    // day 为空 = 看今天；选了某天就回看那天的任务/PR。URL 上带 ?day= 也能直接打开那天。
-    this.day = ""
-    try {
-      const q = new URLSearchParams(location.search).get("day") || ""
-      if (/^\d{4}-\d{2}-\d{2}$/.test(q)) this.day = q
-    } catch {}
     this.error = ""
   }
 
@@ -1872,12 +1492,6 @@ class FmConsole extends LitElement {
     this._mq.addEventListener?.("change", this._onSystemTheme)
 
     this._onTheme = (e) => this.setTheme(e.detail.mode)
-    this._onDay = (e) => {
-      this.day = e.detail.day || ""
-      this.taskPage = 1
-      this.applyDayToUrl()
-      this.load()
-    }
     this._onView = (e) => this.enterView(e.detail.view)
     // 浏览器前进/后退：只切换视图，不再入栈（push=false）。
     this._onPop = () => {
@@ -1936,14 +1550,11 @@ class FmConsole extends LitElement {
       if (scope === "inbox" || scope === "outbox") {
         this[`${scope}Page`] = Math.max(1, Number(page) || 1)
         this.loadQueue(scope)
-      } else if (scope === "tasks") {
-        this.taskPage = Math.max(1, Number(page) || 1)
       } else if (scope === "operations") {
         this.opPage = Math.max(1, Number(page) || 1)
       }
     }
     this.addEventListener("theme-set", this._onTheme)
-    this.addEventListener("day-set", this._onDay)
     this.addEventListener("view-set", this._onView)
     this.addEventListener("sidebar-toggle", this._onSidebarToggle)
     this.addEventListener("schedule-save", this._onSchedSave)
@@ -1996,7 +1607,6 @@ class FmConsole extends LitElement {
     window.removeEventListener("popstate", this._onPop)
     this._mq?.removeEventListener?.("change", this._onSystemTheme)
     this.removeEventListener("theme-set", this._onTheme)
-    this.removeEventListener("day-set", this._onDay)
     this.removeEventListener("view-set", this._onView)
     this.removeEventListener("sidebar-toggle", this._onSidebarToggle)
     this.removeEventListener("schedule-save", this._onSchedSave)
@@ -2034,15 +1644,6 @@ class FmConsole extends LitElement {
     if (view === "chat") this.loadAgentSessions()
   }
 
-  applyDayToUrl() {
-    try {
-      const url = new URL(location.href)
-      if (this.day) url.searchParams.set("day", this.day)
-      else url.searchParams.delete("day")
-      history.replaceState(null, "", url)
-    } catch {}
-  }
-
   applyTheme() {
     const resolved = this.mode === "system" ? (this._mq?.matches ? "dark" : "light") : this.mode
     document.documentElement.dataset.theme = resolved
@@ -2059,8 +1660,7 @@ class FmConsole extends LitElement {
 
   async load() {
     try {
-      const q = this.day ? `?day=${encodeURIComponent(this.day)}` : ""
-      const res = await fetch(`/api/snapshot${q}`, { cache: "no-store" })
+      const res = await fetch("/api/snapshot", { cache: "no-store" })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       this.data = await res.json()
       this.error = ""
@@ -2398,11 +1998,8 @@ class FmConsole extends LitElement {
       ></fm-sidebar>
       <div class="main-col">
         <fm-head
-          .data=${this.data}
           .mode=${this.mode}
           .error=${this.error}
-          .day=${this.day}
-          .today=${this.data?.today || ""}
           .view=${this.view}
           .chatState=${this.chatState || {}}
           .chatInto=${this.chatInto === true}
@@ -2450,18 +2047,6 @@ class FmConsole extends LitElement {
               .busy=${this.outboxBusy}
               .error=${this.outboxError}
             ></fm-queue>`
-          : this.data
-          ? html`
-              <fm-stats .stats=${this.data.stats} .scope=${this.data.isToday === false ? this.data.day : "今日"}></fm-stats>
-              <fm-task-ledger></fm-task-ledger>
-              <fm-tasks
-                .tasks=${this.data.tasks}
-                .sessions=${this.data.sessions}
-                .summary=${this.data.summary}
-                .isToday=${this.data.isToday !== false}
-                .scope=${this.data.isToday === false ? this.data.day : "今日"}
-                .page=${this.taskPage}
-              ></fm-tasks>`
           : html`
               <section class="panel">
                 <div class="empty">
@@ -2477,10 +2062,7 @@ class FmConsole extends LitElement {
 customElements.define("fm-theme-switch", FmThemeSwitch)
 customElements.define("fm-sidebar", FmSidebar)
 customElements.define("fm-head", FmHead)
-customElements.define("fm-stats", FmStats)
 customElements.define("fm-pagination", FmPagination)
-customElements.define("fm-tasks", FmTasks)
-customElements.define("fm-task-ledger", FmTaskLedger)
 customElements.define("fm-queue", FmQueue)
 customElements.define("fm-schedules", FmSchedules)
 customElements.define("fm-im", FmIm)

@@ -1,43 +1,37 @@
-// 安全重启窗口（工单 #15）：tasks 无 running 会话才允许重启。
+// 安全重启窗口（工单 #15）：载体 runningMap 无在跑会话才允许重启。
 import test from "node:test"
 import assert from "node:assert/strict"
 import { runningSessions, safeRestartDecision, waitForSafeWindow } from "../src/restart.mjs"
 
-function tree(nodes) {
-  return { ok: true, statusSource: "session.list", statusError: "", sessions: nodes }
+function snapshot(running, over = {}) {
+  return { ok: true, statusSource: "runningMap", statusError: "", running, ...over }
 }
 
-test("runningSessions：只挑 state=running 的节点，子会话也收，idle/gone/unknown 不拦", () => {
-  const tasks = tree([
-    {
-      convId: "conv-router", name: "路由", state: "idle", roleName: "路由智能体",
-      children: [
-        { convId: "conv-coder", name: "编码A", state: "running", roleName: "编码智能体", issueKey: "o/r#1", children: [] },
-        { convId: "conv-gone", name: "归档的", state: "gone", roleName: "编码智能体", children: [] },
-      ],
-    },
-    { convId: "conv-x", name: "未知", state: "unknown", roleName: "执行智能体", children: [] },
-  ])
-  assert.deepEqual(runningSessions(tasks), [
+test("runningSessions：只收在跑会话，idle 不在 running 清单里就不拦", () => {
+  const snap = snapshot([
     { convId: "conv-coder", name: "编码A", roleName: "编码智能体", issueKey: "o/r#1" },
+    { convId: "conv-gone", name: "归档的", roleName: "", issueKey: "" },
   ])
+  assert.deepEqual(runningSessions(snap), [
+    { convId: "conv-coder", name: "编码A", roleName: "编码智能体", issueKey: "o/r#1" },
+    { convId: "conv-gone", name: "归档的", roleName: "", issueKey: "" },
+  ])
+  assert.deepEqual(runningSessions(snapshot([])), [])
 })
 
 test("safeRestartDecision：无 running 才 safe；状态源信息透传", () => {
-  const busy = safeRestartDecision(tree([
-    { convId: "a", name: "A", state: "idle", children: [{ convId: "b", name: "B", state: "running", children: [] }] },
-  ]))
+  const busy = safeRestartDecision(snapshot([{ convId: "b", name: "B" }]))
   assert.equal(busy.safe, false)
   assert.equal(busy.running.length, 1)
   assert.equal(busy.running[0].convId, "b")
-  assert.equal(busy.statusSource, "session.list")
+  assert.equal(busy.statusSource, "runningMap")
 
-  const calm = safeRestartDecision(tree([{ convId: "a", name: "A", state: "idle", children: [] }]))
+  const calm = safeRestartDecision(snapshot([]))
   assert.equal(calm.safe, true)
   assert.deepEqual(calm.running, [])
 
   // 状态源不可用（carrier 读不到）：不拦，但如实带出，CLI 提示「无法确认」
-  const unverifiable = safeRestartDecision({ ok: true, statusSource: "unavailable", statusError: "读侧边栏失败", sessions: [{ convId: "a", name: "A", state: "unknown", children: [] }] })
+  const unverifiable = safeRestartDecision({ ok: true, statusSource: "unavailable", statusError: "读侧边栏失败", running: [] })
   assert.equal(unverifiable.safe, true)
   assert.equal(unverifiable.statusSource, "unavailable")
   assert.equal(unverifiable.statusError, "读侧边栏失败")

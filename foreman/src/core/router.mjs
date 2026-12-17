@@ -24,10 +24,10 @@ function agentProtocol() {
     `3. 开审查会话：同上把 --role 换成 reviewer（reviewer 岗位提示词：${reviewer}）；审查只读，不需要 worktree——用 --cwd 指到仓库主目录（或任一现成目录）即可。`,
     `4. 开调研会话：同上把 --role 换成 researcher（researcher 岗位提示词：${researcher}，只读调研不改码；结论收工自动回投）。`,
     `5. 开验收会话：用 --role acceptance 跑全量测试（acceptance 岗位提示词：${acceptance}，--cwd 指待验收代码所在主仓目录）。它是唯一允许跑全量的岗位；同一时刻至多一个验收会话，多次验收排队串行。`,
-    "6. 会话收工时你会收到【工作会话状态变化】连同结论原文：结论一律进 Inbox、投给该会话的发起方——你开的会话（如 coordinator）投给你，coordinator 下属会话投给 coordinator 由它汇总（定时轮询兜底；task report 主动回投已取消，同一轮结论只到一份）。等待结论期间优先响应新任务与用户消息。",
+    "6. 会话收工时你会收到【工作会话状态变化】连同结论原文：结论一律进 Inbox、投给该会话的发起方——你开的会话（如 coordinator）投给你，coordinator 下属会话投给 coordinator 由它汇总（定时轮询兜底，同一轮结论只到一份）。等待结论期间优先响应新任务与用户消息。",
     "7. 修复循环：审查有阻断时，把审查 JSON 原文用 `foreman steer <会话名> --text \"<审查意见>\"` 续给原编码会话逐项修复；修完再开新的审查会话复审。验收有失败时同理，把验收报告续给原编码会话修复，修完重开验收会话复跑全量。",
     "8. 同一工单全程复用同一条编码会话（用 steer 续说保持上下文），结论链路完整可追溯。",
-    "9. 会话清单与实时状态看 `foreman tasks --json`；open/steer 返回 blocked 说明目标会话正被占用或等待，按报错指引解除后重发即可。",
+    "9. 会话清单与实时状态看 `foreman sessions`；open/steer 返回 blocked 说明目标会话正被占用或等待，按报错指引解除后重发即可。",
   ].join("\n")
 }
 
@@ -38,9 +38,9 @@ function stamp(date) {
 // 保留旧导出名作内部兼容；周期消息只含巡检指令，不再读取账本或注入历史清单。
 export async function inspectionSnapshot() {
   return [
-    "本轮先执行 `foreman tasks --json`，只使用这次 sessions 树与 summary 的实时结果，不沿用此前轮次的数据或清单。节点 state 是会话 running/idle/gone/unknown，issueState 仅作归属、容量和清理元数据。状态处理由你决策，不机械重派。",
-    "分别统计：在跑会话 N=编码节点 state=running（编排/router 不算编码执行），unknown 不得猜测。",
-    "状态处理由你决策，不机械重派；需要归档/收尾时按会话名或 convId 调 foreman session archive 或 task close。",
+    "本轮先执行 `foreman sessions`，只使用这次会话账本的实时结果，不沿用此前轮次的数据或清单。",
+    "分别统计：在跑会话 N=账本里状态 running 的会话（router 自身不算编码执行），unknown 不得猜测。",
+    "状态处理由你决策，不机械重派；需要归档/收尾时按会话名或 convId 调 foreman session archive。",
     "汇报仅写：真实运行 N 个及页面/会话名、本轮状态变化/实际动作、异常；无变化用一句话，不复述历史清单和规则。",
   ].join("\n")
 }
