@@ -759,10 +759,12 @@ fm-console > fm-sidebar {
 }
 
 .sidebar {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  width: 200px;
+  /* 展开态宽度由 --sidebar-w 驱动（可拖拽，FmSidebar 内联设置；默认 200px）；折叠态固定 48px。 */
+  width: var(--sidebar-w, 200px);
   height: 100%;
   padding: 14px 10px 10px;
   border-width: 0 1px 0 0;
@@ -773,6 +775,34 @@ fm-console > fm-sidebar {
   transition: width 0.18s ease;
   box-sizing: border-box;
 }
+.sidebar.is-resizing { transition: none; }
+
+/* 右侧拖拽柄：贴在侧栏右缘外侧 4px，可拖动调宽，双击复位 200px（仅桌面展开态）。 */
+.side-resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  width: 8px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 6;
+}
+.side-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+.side-resizer:hover::after,
+.sidebar.is-resizing .side-resizer::after { background: color-mix(in srgb, var(--accent) 55%, transparent); }
+body.is-resizing-sidebar,
+body.is-resizing-sidebar .sidebar,
+body.is-resizing-sidebar .sidebar * { cursor: col-resize !important; user-select: none; }
 
 /* sidebar 顶部的 brand：与导航融为一体 */
 .sidebar .brand {
@@ -795,20 +825,54 @@ fm-console > fm-sidebar {
 .sidebar.is-collapsed .brand { justify-content: center; padding-left: 0; padding-right: 0; }
 .sidebar.is-collapsed .brand-text { display: none; }
 
-/* 功能栏与会话列表上下平分侧栏高度；导航项自身保持紧凑排列（不散开） */
-.side-nav { display: flex; flex-direction: column; gap: 4px; flex: 1 1 50%; min-height: 0; overflow-y: auto; }
+/* 功能栏与会话列表上下平分侧栏高度；导航项自身保持紧凑排列（不散开）。
+   负外边距让滚动条贴住侧栏右边缘（不留空隙），左右内边距还原原来的内容对齐。 */
+.side-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 50%;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0 -10px;
+  padding: 0 10px;
+}
 
 /* 侧边栏会话列表（常驻）：与上方功能栏平分侧栏高度，超出滚动 */
 .side-sessions {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 8px 6px;
+  margin: 0 -10px;
+  padding: 8px 6px 8px 16px;
   border-top: 1px solid var(--line, color-mix(in srgb, var(--dim) 18%, transparent));
   overflow-y: auto;
   flex: 1 1 50%;
   min-height: 0;
 }
+
+/* 侧栏滚动条：无轨道背景、细圆角滑块、贴边（Electron/Chrome 走 WebKit 伪元素，Firefox 走标准属性） */
+.side-nav,
+.side-sessions {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--dim) 38%, transparent) transparent;
+}
+.side-nav::-webkit-scrollbar,
+.side-sessions::-webkit-scrollbar { width: 6px; height: 6px; }
+.side-nav::-webkit-scrollbar-track,
+.side-sessions::-webkit-scrollbar-track { background: transparent; box-shadow: none; }
+.side-nav::-webkit-scrollbar-thumb,
+.side-sessions::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--dim) 38%, transparent);
+  border: none;
+  border-radius: 999px;
+}
+.side-nav::-webkit-scrollbar-thumb:hover,
+.side-sessions::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--dim) 60%, transparent); }
+.side-nav::-webkit-scrollbar-button,
+.side-sessions::-webkit-scrollbar-button,
+.side-nav::-webkit-scrollbar-corner,
+.side-sessions::-webkit-scrollbar-corner { display: none; background: transparent; }
 .side-sessions-head {
   padding: 2px 10px 6px;
   font-size: 10.5px;
@@ -1268,6 +1332,7 @@ fm-chat { display: flex; flex: 1; width: 100%; min-height: 0; }
   fm-console > fm-sidebar.is-open { transform: none; visibility: visible; }
   .sidebar { width: 100%; height: 100%; padding: 10px; border-width: 0 1px 0 0; }
   .side-collapse { display: none; }
+  .side-resizer { display: none; }
   .main-col { flex: 1; min-height: 0; }
 
   /* Chat 两级：无选中 = 全屏会话菜单；选中 = 全屏聊天（顶栏有「‹ 会话列表」返回）。

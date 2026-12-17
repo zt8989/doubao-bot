@@ -27,6 +27,10 @@ const STATE_LABEL = {
 
 const THEME_KEY = "foreman-theme"
 const SIDEBAR_KEY = "foreman-sidebar-collapsed"
+const SIDEBAR_WIDTH_KEY = "foreman-sidebar-width"
+const SIDEBAR_WIDTH_DEFAULT = 200
+// 侧栏宽度夹取：拖拽 / 本地存储读回都走这里（太窄图标+文字挤，太宽挤占主区）。
+const clampSidebarWidth = (w) => Math.min(460, Math.max(160, Math.round(Number(w) || SIDEBAR_WIDTH_DEFAULT)))
 // 视图清单（hash 路由用）：与侧栏导航一一对应，#/<id> 即对应视图，刷新与前进后退都能恢复。
 const VIEWS = ["chat", "inbox", "outbox", "sessions", "schedules", "projects", "im", "operations"]
 const viewFromHash = () => {
@@ -131,12 +135,35 @@ class FmSidebar extends LitElement {
     view: { type: String },
     collapsed: { type: Boolean },
     alive: { type: Boolean },
+    // 侧栏宽度（可拖拽调整，px）；仅展开态生效，折叠态固定 48px。
+    width: { type: Number },
+    resizing: { state: true },
     // zcode 会话账本（侧栏下方的会话列表，常驻所有视图）；conv = 当前点选的会话目标。
     agentSessions: { attribute: false },
     conv: { type: String },
   }
   createRenderRoot() {
     return this
+  }
+  // 拖右缘调宽度：pointermove 上抛 sidebar-width，父级（FmConsole）更新宽度并落本地存储。
+  _startResize(e) {
+    if (e.button !== undefined && e.button !== 0) return
+    e.preventDefault()
+    const startX = e.clientX
+    const startWidth = clampSidebarWidth(this.width)
+    this.resizing = true
+    document.body.classList.add("is-resizing-sidebar")
+    const onMove = (ev) => emit(this, "sidebar-width", { width: clampSidebarWidth(startWidth + ev.clientX - startX) })
+    const onUp = () => {
+      this.resizing = false
+      document.body.classList.remove("is-resizing-sidebar")
+      window.removeEventListener("pointermove", onMove)
+      window.removeEventListener("pointerup", onUp)
+      window.removeEventListener("pointercancel", onUp)
+    }
+    window.addEventListener("pointermove", onMove)
+    window.addEventListener("pointerup", onUp)
+    window.addEventListener("pointercancel", onUp)
   }
   render() {
     // Chat 不设导航项：进 Chat 的唯一入口就是点会话（下方的会话列表）。
@@ -154,7 +181,11 @@ class FmSidebar extends LitElement {
     // 会话点：绿点=运行中（进程还在）；进程已退出（完成/出错/空闲退进程后）一律灰点。
     const statusDot = (s) => (s?.status === "running" && !s?.processExited ? "on" : "done")
     return html`
-      <aside class=${"sidebar" + (this.collapsed ? " is-collapsed" : "")} aria-label="控制台导航">
+      <aside
+        class=${"sidebar" + (this.collapsed ? " is-collapsed" : "") + (this.resizing ? " is-resizing" : "")}
+        style=${this.collapsed ? "" : `--sidebar-w: ${clampSidebarWidth(this.width)}px`}
+        aria-label="控制台导航"
+      >
         <div class="brand">
           <span class=${"pulse" + (this.alive === false ? " is-off" : "")}></span>
           <span class="brand-text">FOREMAN<span class="thin">/CONSOLE</span></span>
@@ -212,6 +243,15 @@ class FmSidebar extends LitElement {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d=${this.collapsed ? "m9 5 7 7-7 7M4 5l7 7-7 7" : "m15 5-7 7 7 7M20 5l-7 7 7 7"}/></svg>
           <span class="side-text">${this.collapsed ? "展开" : "折叠"}</span>
         </button>
+        ${this.collapsed ? "" : html`<div
+          class="side-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖拽调整侧栏宽度"
+          title="拖拽调整侧栏宽度（双击复位）"
+          @pointerdown=${(e) => this._startResize(e)}
+          @dblclick=${() => emit(this, "sidebar-width", { width: SIDEBAR_WIDTH_DEFAULT })}
+        ></div>`}
       </aside>`
   }
 }
@@ -1383,6 +1423,7 @@ class FmConsole extends LitElement {
     day: { type: String },
     view: { type: String },
     sidebarCollapsed: { type: Boolean },
+    sidebarWidth: { type: Number },
     schedules: { attribute: false },
     workHours: { attribute: false },
     operations: { attribute: false },
@@ -1450,6 +1491,7 @@ class FmConsole extends LitElement {
     this.view = viewFromHash() || "chat"
     try {
       this.sidebarCollapsed = localStorage.getItem(SIDEBAR_KEY) === "1"
+      this.sidebarWidth = clampSidebarWidth(localStorage.getItem(SIDEBAR_WIDTH_KEY))
     } catch {
       this.sidebarCollapsed = false
     }
@@ -1529,6 +1571,12 @@ class FmConsole extends LitElement {
         localStorage.setItem(SIDEBAR_KEY, this.sidebarCollapsed ? "1" : "0")
       } catch {}
     }
+    this._onSidebarWidth = (e) => {
+      this.sidebarWidth = clampSidebarWidth(e.detail?.width)
+      try {
+        localStorage.setItem(SIDEBAR_WIDTH_KEY, String(this.sidebarWidth))
+      } catch {}
+    }
     this._onSchedSave = (e) => this.saveSchedule(e.detail.id, e.detail.patch)
     this._onScheduleRun = (e) => this.runScheduleNow(e.detail.id)
     this._onFeishuSave = (e) => this.saveFeishu(e.detail?.patch)
@@ -1560,6 +1608,7 @@ class FmConsole extends LitElement {
     this.addEventListener("theme-set", this._onTheme)
     this.addEventListener("view-set", this._onView)
     this.addEventListener("sidebar-toggle", this._onSidebarToggle)
+    this.addEventListener("sidebar-width", this._onSidebarWidth)
     this.addEventListener("schedule-save", this._onSchedSave)
     this.addEventListener("schedule-run", this._onScheduleRun)
     this.addEventListener("operation-filter", this._onOpFilter)
@@ -1612,6 +1661,7 @@ class FmConsole extends LitElement {
     this.removeEventListener("theme-set", this._onTheme)
     this.removeEventListener("view-set", this._onView)
     this.removeEventListener("sidebar-toggle", this._onSidebarToggle)
+    this.removeEventListener("sidebar-width", this._onSidebarWidth)
     this.removeEventListener("schedule-save", this._onSchedSave)
     this.removeEventListener("schedule-run", this._onScheduleRun)
     this.removeEventListener("feishu-save", this._onFeishuSave)
@@ -1995,6 +2045,7 @@ class FmConsole extends LitElement {
         class=${this.navOpen ? "is-open" : ""}
         .view=${this.view}
         .collapsed=${this.sidebarCollapsed}
+        .width=${this.sidebarWidth || SIDEBAR_WIDTH_DEFAULT}
         .alive=${this.data?.service?.alive !== false}
         .agentSessions=${this.agentSessions || []}
         .conv=${this.chatConv || ""}
