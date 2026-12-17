@@ -24,7 +24,7 @@ foreman watch add <target> [--notify <target>] | list | rm | poll
 foreman session open --role <岗位名> [--task <task名>] --repo <worktree>|--cwd <目录> --task-file <文件>
 foreman session history <target> [--max-chars <N>]
 foreman session archive <target>
-foreman steer <会话名|convId> --text <续说内容>
+foreman message <会话名|convId> --text <续说内容> [--mode steer|queue]
 foreman orch show
 foreman build run --cmd "<构建/测试命令>" [--cwd <目录>] [--wait-minutes 90] [--session <名>]
 foreman send --type mail|lark|feishu|wechat …

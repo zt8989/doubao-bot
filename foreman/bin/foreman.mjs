@@ -42,7 +42,7 @@ const HELP = `foreman — 会话编排 + 常驻服务
                     --task-file <任务包绝对路径>
   foreman session history <会话名|sess_会话id> [--max-chars <字数>]
   foreman session archive <会话名|convId>
-  foreman steer <会话名|convId> --text <续说内容>
+  foreman message <会话名|convId> --text <续说内容> [--mode steer|queue]
   foreman orch show
   foreman build run --cmd "<构建/测试命令>" [--cwd <目录>] [--wait-minutes <分钟>] [--session <会话名>]
   foreman send --type mail|lark|feishu|wechat ...
@@ -495,12 +495,14 @@ async function cmdSession(pos, flags) {
   return out({ ok: true, ...r })
 }
 
-async function cmdSteer(pos, flags) {
+async function cmdMessage(pos, flags) {
   const target = String(pos[0] ?? "").trim()
   const text = strFlag(flags.text) || strFlag(flags.markdown)
-  if (!target || !text) throw new Error("用法：foreman steer <会话名|convId> --text <续说内容>")
+  const mode = String(strFlag(flags.mode) || "steer").trim().toLowerCase()
+  if (!target || !text) throw new Error("用法：foreman message <会话名|convId> --text <续说内容> [--mode steer|queue]")
+  if (!["steer", "queue"].includes(mode)) throw new Error(`--mode 只能是 steer 或 queue，现在是：${strFlag(flags.mode)}`)
   const cfg = loadConfig(flags.config)
-  const r = await callRaw(await resolvePort(cfg), { id: "cli", cmd: "session steer", target, text }, 120000)
+  const r = await callRaw(await resolvePort(cfg), { id: "cli", cmd: "session message", target, text, mode }, 120000)
   if (!r.ok) throw new Error(`${r.error ?? "error"}：${r.message ?? ""}`)
   return out({ ok: true, ...r })
 }
@@ -703,7 +705,7 @@ watch
 
 program
   .command("orch")
-  .description("看每条编排会话绑了哪些工作会话、最近 steer 了什么")
+  .description("看每条编排会话绑了哪些工作会话、最近发了什么消息")
   .option("--name <名称>", "编排会话名")
   .action((opts, cmd) => cmdOrch(["show"], { ...program.opts(), ...cmd.opts() }))
 
@@ -730,10 +732,11 @@ session
   .action((target, opts, cmd) => cmdSession(["archive", target], { ...program.opts(), ...cmd.opts() }))
 
 program
-  .command("steer <会话名|convId>")
+  .command("message <会话名|convId>")
   .requiredOption("--text <续说内容>", "续说内容")
-  .description("把审查意见等续说给既有工作会话（输入排队立即返回）")
-  .action((target, opts, cmd) => cmdSteer([target], { ...program.opts(), ...cmd.opts() }))
+  .option("--mode <steer|queue>", "投递模式：steer 插进当前轮（默认）；queue 排到当前轮之后", "steer")
+  .description("给既有工作会话发一条消息（默认 steer 插入当前轮；queue 排队；输入排队立即返回）")
+  .action((target, opts, cmd) => cmdMessage([target], { ...program.opts(), ...cmd.opts() }))
 
 const build = program.command("build").description("目录级构建互斥锁")
 build

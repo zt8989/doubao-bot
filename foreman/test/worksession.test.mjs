@@ -177,7 +177,7 @@ test("session archive：命令面接 chat.archive，router 现役拒绝原样透
   assert.match(refused.message, /不允许归档/)
 })
 
-test("session steer：显式续说清掉上一轮 idle，续说轮的收工才会重新投递（2026-12-09 验收事故）", async () => {
+test("session message：显式续说清掉上一轮 idle，续说轮的收工才会重新投递（2026-12-09 验收事故）", async () => {
   const { ctx, dir, taskFile } = fixture()
   const mainCheckout = path.join(dir, "main-checkout")
   fs.mkdirSync(mainCheckout)
@@ -192,7 +192,8 @@ test("session steer：显式续说清掉上一轮 idle，续说轮的收工才�
     steered.push({ target: t, text })
     return { ok: true }
   }
-  const r = await handleRequest(ctx, { id: "cli", cmd: "session steer", target, text: "补一份验收报告" })
+  // 缺省 mode = steer
+  const r = await handleRequest(ctx, { id: "cli", cmd: "session message", target, text: "补一份验收报告" })
   assert.equal(r.ok, true)
   assert.equal(steered.length, 1)
   assert.equal(steered[0].target, target)
@@ -201,6 +202,33 @@ test("session steer：显式续说清掉上一轮 idle，续说轮的收工才�
   assert.equal(after.idle, false, "idle 已清，pollOnce 才会重新判这轮收工并投递")
   assert.ok(after.wokeAt, "wokeAt 已记")
   assert.equal(after.gone, undefined, "未落 gone 时不该凭空造出 gone")
+})
+
+test("session message --mode queue：走 queue 不走 steer；非法 mode 直接拒", async () => {
+  const { ctx, dir, taskFile } = fixture()
+  const mainCheckout = path.join(dir, "main-checkout")
+  fs.mkdirSync(mainCheckout)
+  await openWorkSession(ctx, { role: "acceptance", cwd: mainCheckout, taskFile })
+  const target = "conv-work-1"
+  new Book(ctx.cfg.stateFile).markIdle(target)
+  const calls = []
+  ctx.session.steer = async (t, text) => {
+    calls.push({ fn: "steer", target: t, text })
+    return { ok: true }
+  }
+  ctx.session.queue = async (t, text) => {
+    calls.push({ fn: "queue", target: t, text })
+    return { ok: true }
+  }
+  const r = await handleRequest(ctx, { id: "cli", cmd: "session message", target, text: "排到下一轮", mode: "queue" })
+  assert.equal(r.ok, true)
+  assert.deepEqual(calls, [{ fn: "queue", target, text: "排到下一轮" }])
+  assert.equal(new Book(ctx.cfg.stateFile).notified[target].idle, false, "queue 也清 idle，收工才会重新投递")
+
+  const bad = await handleRequest(ctx, { id: "cli", cmd: "session message", target, text: "x", mode: "notify" })
+  assert.equal(bad.ok, false)
+  assert.match(bad.message ?? "", /mode|steer\|queue/i)
+  assert.equal(calls.length, 1, "非法 mode 不投递")
 })
 
 // ---- 工作区校验（工单 #11）：目录须为存在的 git worktree，带 --issue 时分支须与工单对应 ----

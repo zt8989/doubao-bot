@@ -1247,22 +1247,25 @@ export async function handleRequest(ctx, req) {  const id = req?.id
     }
   }
 
-  // router 编排专用：把审查意见等续说给既有工作会话（输入排队，立即返回）。
-  if (cmd === "session steer") {
+  // 给既有工作会话发一条消息：mode=steer 插进当前轮（默认），queue 排到当前轮之后（输入排队，立即返回）。
+  if (cmd === "session message") {
     const target = String(req?.target ?? "").trim()
     const text = String(req?.text ?? "").trim()
-    if (!target || !text) return fail("bad_request", "session steer 需要 target 与 text")
-    if (typeof ctx.session?.steer !== "function") return fail("no-session-adapter", "当前载体不支持 steer（会话载体才有）")
+    const mode = String(req?.mode ?? "steer").trim().toLowerCase() || "steer"
+    if (!target || !text) return fail("bad_request", "session message 需要 target 与 text")
+    if (!["steer", "queue"].includes(mode)) return fail("bad_request", `session message 的 mode 只能是 steer|queue，现在是：${req?.mode}`)
+    const fn = mode === "queue" ? "queue" : "steer"
+    if (typeof ctx.session?.[fn] !== "function") return fail("no-session-adapter", `当前载体不支持 ${fn}（会话载体才有）`)
     try {
-      const r = await ctx.session.steer(target, text)
+      const r = await ctx.session[fn](target, text)
       // 显式续说就是重新派活：清掉上一轮收工落下的 idle/gone，pollOnce 才会重新判这轮收工并投递；
       // 不清的话 watch 会一直睡着，续说的结论永远通知不到编排（2026-12-09 验收会话事故）。
       new Book(ctx.cfg.stateFile).clearIdle(target)
       new Book(ctx.cfg.stateFile).clearGone(target)
-      ctx.log?.(`工作会话续说：${target}（${text.length} 字）`)
+      ctx.log?.(`工作会话发消息：${target}（${mode}，${text.length} 字）`)
       return ok(r)
     } catch (e) {
-      return fail(e.code || "session-steer-failed", e.message)
+      return fail(e.code || "session-message-failed", e.message)
     }
   }
 

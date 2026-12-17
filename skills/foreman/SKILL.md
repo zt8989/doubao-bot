@@ -22,7 +22,7 @@ foreman session open --role coder --repo <worktree绝对路径> --task-file <任
 foreman session open --role reviewer --cwd <目录绝对路径> --task-file <任务包绝对路径>
 foreman session history <会话名|sess_会话id> [--max-chars <字数>]
 foreman session archive <会话名|convId>
-foreman steer <会话名|convId> --text "<续说内容>"
+foreman message <会话名|convId> --text "<续说内容>" [--mode steer|queue]  # 默认 steer 插入当前轮；queue 排队到当前轮之后
 
 # 监听
 foreman watch add <会话id|标题> [--notify <目标>] | list | rm | poll
