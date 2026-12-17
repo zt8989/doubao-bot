@@ -23,7 +23,7 @@ function tmpConfig(obj) {
 }
 
 // herdr 载体的适配器：假 herdr CLI + 假 runtime，状态隔离到临时目录。
-function makeHerdrAdapter({ logs, workMs, block, goneMs, bg, busyScreen, birthScreen, zcodeMode, fallbackDir } = {}) {
+function makeHerdrAdapter({ logs, workMs, block, goneMs, bg, busyScreen, birthScreen, zcodeMode, fallbackDir, idleExitSeconds } = {}) {
   const dir = tmpDir()
   const got = logs ?? []
   const stateFile = path.join(dir, "herdr-fake-state.json")
@@ -55,12 +55,27 @@ function makeHerdrAdapter({ logs, workMs, block, goneMs, bg, busyScreen, birthSc
     cfg: {
       stateFile: path.join(dir, "state.json"),
       agent: "zcode",
-      zcode: { bin: `node ${RUNTIME_FAKE}`, ledger: path.join(dir, "zcode-sessions.json"), fallbackDir: fallbackDir ?? path.join(dir, "no-project"), ...(zcodeMode !== undefined ? { mode: zcodeMode } : {}) },
+      zcode: { bin: `node ${RUNTIME_FAKE}`, ledger: path.join(dir, "zcode-sessions.json"), fallbackDir: fallbackDir ?? path.join(dir, "no-project"), ...(zcodeMode !== undefined ? { mode: zcodeMode } : {}), ...(idleExitSeconds !== undefined ? { idleExitSeconds } : {}) },
       herdr: { bin: `node ${HERDR_FAKE}`, enabled: true },
     },
     log: (m) => got.push(m),
   })
   const cleanup = () => {
+    // 停掉空闲退进程定时器：定时器会按当前 env 打 herdr，不扫会串到下一个用例。
+    try {
+      adapter.driver.dispose()
+    } catch {}
+    // 空闲退进程用例（HERDR_FAKE_TUI_PROC=1）起的假 TUI 子进程：清场时全部杀掉。
+    try {
+      const st = JSON.parse(fs.readFileSync(path.join(dir, "herdr-fake-state.json"), "utf8"))
+      for (const p of Object.values(st.panes ?? {})) {
+        if (p?.tuiPid > 0) {
+          try {
+            process.kill(p.tuiPid, "SIGKILL")
+          } catch {}
+        }
+      }
+    } catch {}
     delete process.env.HERDR_FAKE_STATE
     delete process.env.HERDR_FAKE_WORK_MS
     delete process.env.HERDR_FAKE_BLOCK
@@ -514,7 +529,10 @@ test("配置：agent 只认 noop/dws/zcode，默认 noop，写错兜底 noop；z
   assert.equal(loadConfig(tmpConfig({ agent: "noop" })).agent, "noop")
   assert.equal(loadConfig(tmpConfig({ agent: "豆包" })).agent, "noop")
   const cfg = loadConfig(tmpConfig({ agent: "zcode" }))
-  assert.deepEqual(cfg.zcode, { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", socketPath: "", cleanEnv: false })
+  assert.deepEqual(cfg.zcode, { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", socketPath: "", cleanEnv: false, idleExitSeconds: 120 })
+  assert.equal(loadConfig(tmpConfig({ agent: "zcode", zcode: { idleExitSeconds: 0 } })).zcode.idleExitSeconds, 0, "0 = 关")
+  assert.equal(loadConfig(tmpConfig({ agent: "zcode", zcode: { idleExitSeconds: "30" } })).zcode.idleExitSeconds, 30, "数字字符串归一")
+  assert.throws(() => loadConfig(tmpConfig({ agent: "zcode", zcode: { idleExitSeconds: -1 } })), /idleExitSeconds/)
 })
 
 // ---- 活性上报（工单 #12）：exec 命令运行期间不再误报 idle ----
@@ -562,5 +580,119 @@ test("活性上报（工单 #12）：turn 结束且无后台任务 → 照常 id
     assert.equal(map2[out.convId].running, true, "pane working 覆盖账本 done，活性以 pane 为准")
   } finally {
     cleanup()
+  }
+})
+
+// ---- 会话收工后空闲退进程（保内存，2026-12-17 用户令）：2 分钟（可配）后退出 TUI 进程，
+// 但 herdr workspace/pane 与账本条目保留，会话历史仍可读；后续消息来了原 pane --resume 重新拉起。
+
+function waitPidGone(pid, { timeoutMs = 8000 } = {}) {
+  const started = Date.now()
+  return new Promise((resolve) => {
+    const tick = () => {
+      try {
+        process.kill(pid, 0)
+      } catch {
+        return resolve(true)
+      }
+      if (Date.now() - started > timeoutMs) return resolve(false)
+      setTimeout(tick, 80)
+    }
+    tick()
+  })
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+test("空闲退进程：收工满 idleExitSeconds 退 TUI 进程，账本与 herdr 工作区保留可读，续说 --resume 重新拉起", async () => {
+  process.env.HERDR_FAKE_TUI_PROC = "1"
+  const { adapter, dir, logs, cleanup } = makeHerdrAdapter({ workMs: 200, idleExitSeconds: 0.5 })
+  try {
+    await adapter.openExecution({ name: "退进程会话", prompt: "第一轮" })
+    const entry = adapter.driver.resolve("退进程会话")
+    const paneId = entry.paneId
+    assert.equal(entry.status, "done")
+    // 真机上 sessionId 由 zcode 会话库认领（假 runtime 不落库）：手填一个验 --resume 拼装
+    entry.sessionId = "sess_fakeidle001"
+    adapter.driver.ledger.put(entry)
+
+    const stateFile = path.join(dir, "herdr-fake-state.json")
+    const paneOf = () => JSON.parse(fs.readFileSync(stateFile, "utf8")).panes[paneId]
+    const pid0 = paneOf().tuiPid
+    assert.ok(pid0 > 0, "HERDR_FAKE_TUI_PROC=1 时起了真子进程当 TUI")
+
+    assert.equal(await waitPidGone(pid0), true, "收工满 idleExitSeconds 后 TUI 进程应被 SIGTERM 退出")
+    // 账本条目/工作区还在，会话仍可读
+    const after = adapter.driver.resolve("退进程会话")
+    assert.equal(after.status, "done")
+    assert.equal(after.tuiExited, true)
+    assert.equal(adapter.driver.resolve(paneId).key, after.key, "账本条目保留（会话仍可按名字/paneId 查）")
+    assert.match((await adapter.info("退进程会话")).lastReply, /reply\(第一轮\)/)
+    assert.ok(paneOf(), "herdr workspace/pane 没关")
+    assert.ok(logs.some((m) => /空闲 .*退 TUI 进程/.test(m)), "日志说明退了进程且账本/会话可读")
+
+    // 续说：原 pane 里 --resume 重新拉起 TUI，然后照常投递这一轮
+    const steered = await adapter.driver.send("退进程会话", "第二轮")
+    assert.equal(steered.ok, true)
+    assert.match(steered.response, /reply\(第二轮\)/)
+    const pane = paneOf()
+    assert.equal(pane.tuiLaunches, 2, "同一个 pane 重新拉起 TUI（不新开 workspace）")
+    assert.match(pane.launchCmd, /--mode 'yolo' --resume 'sess_fakeidle001'$/)
+    const again = adapter.driver.resolve(paneId)
+    assert.equal(again.paneId, paneId, "还是同一个 pane")
+    assert.equal(again.tuiExited, false)
+    assert.match(again.lastReply, /reply\(第二轮\)/)
+    assert.ok(logs.some((m) => /重新拉起 TUI 进程/.test(m)))
+  } finally {
+    cleanup()
+    delete process.env.HERDR_FAKE_TUI_PROC
+  }
+})
+
+test("空闲退进程：宽限内又来新轮（在跑）不退进程，新轮收工后重新计时再退", async () => {
+  process.env.HERDR_FAKE_TUI_PROC = "1"
+  const { adapter, dir, cleanup } = makeHerdrAdapter({ workMs: 1500, idleExitSeconds: 1.5 })
+  try {
+    await adapter.openExecution({ name: "宽限会话", prompt: "第一轮" })
+    const entry = adapter.driver.resolve("宽限会话")
+    const paneId = entry.paneId
+    const stateFile = path.join(dir, "herdr-fake-state.json")
+    const pid0 = JSON.parse(fs.readFileSync(stateFile, "utf8")).panes[paneId].tuiPid
+    assert.ok(pid0 > 0)
+
+    // 宽限内立刻续说：定时器取消/在跑守卫生效，第二轮跑着时不许退进程
+    await adapter.driver.steer("宽限会话", "续说一轮")
+    await new Promise((r) => setTimeout(r, 1000))
+    assert.equal(pidAlive(pid0), true, "第二轮还在跑就不许退 TUI 进程")
+    // 第二轮收工后重新计时，到点才退（新轮也回复到了）
+    assert.equal(await waitPidGone(pid0, { timeoutMs: 12000 }), true, "第二轮收工满 idleExitSeconds 后才退")
+    assert.match(adapter.driver.resolve("宽限会话").lastReply, /reply\(续说一轮\)/)
+  } finally {
+    cleanup()
+    delete process.env.HERDR_FAKE_TUI_PROC
+  }
+})
+
+test("空闲退进程：idleExitSeconds=0 关闭该行为，进程一直不退", async () => {
+  process.env.HERDR_FAKE_TUI_PROC = "1"
+  const { adapter, dir, logs, cleanup } = makeHerdrAdapter({ workMs: 150, idleExitSeconds: 0 })
+  try {
+    await adapter.openExecution({ name: "不退进程会话", prompt: "第一轮" })
+    const entry = adapter.driver.resolve("不退进程会话")
+    const pid0 = JSON.parse(fs.readFileSync(path.join(dir, "herdr-fake-state.json"), "utf8")).panes[entry.paneId].tuiPid
+    await new Promise((r) => setTimeout(r, 900))
+    assert.equal(pidAlive(pid0), true, "0 = 关：不退进程")
+    assert.notEqual(adapter.driver.resolve("不退进程会话").tuiExited, true)
+    assert.ok(!logs.some((m) => /退 TUI 进程/.test(m)))
+  } finally {
+    cleanup()
+    delete process.env.HERDR_FAKE_TUI_PROC
   }
 })

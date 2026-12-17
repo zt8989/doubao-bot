@@ -34,7 +34,7 @@ export const DEFAULTS = {
   // mode 权限模式拼进 TUI 启动命令（默认 yolo，foreman 的会话要无人值守跑完，别停在权限确认）；
   // fallbackDir 会话没带 repo 时的兜底工作目录（无项目目录，绝不落 foreman 进程自己的 cwd）；
   // ledger 会话账本路径（留空放 stateFile 同目录的 zcode-sessions.json）。
-  zcode: { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", socketPath: "" },
+  zcode: { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", socketPath: "", idleExitSeconds: 120 },
   herdr: { bin: "herdr", enabled: true },
   pollSeconds: 20,
   timeoutMinutes: 90,
@@ -644,6 +644,14 @@ export function loadConfig(explicit, env = process.env) {
   // env -i 白名单起 TUI（#21）：掐断 herdr server 继承的用户 shell profile 变量
   // （AGENTSCOPE_MYSQL_URL 指真实 SIT 库、WINAI_FILE_* 等）。默认关，开了全局生效。
   cfg.zcode.cleanEnv = cfg.zcode?.cleanEnv === true
+  // 空闲退进程（会话收工后保内存）：完成后这么多秒退 pane 里的 zcode TUI 进程，0 = 关。
+  // herdr workspace/pane、账本条目、zcode 会话库都不动，会话历史仍可读，后续消息来了再 --resume 拉起。
+  const zIdleRaw = cfg.zcode?.idleExitSeconds ?? 120
+  const zIdle = Number(zIdleRaw)
+  if (!Number.isFinite(zIdle) || zIdle < 0) {
+    throw new Error(`配置项 zcode.idleExitSeconds 只能是非负数字（秒，0=关），现在是：${zIdleRaw}`)
+  }
+  cfg.zcode.idleExitSeconds = zIdle
 
   // 产品分组：每个产品 = 一套 repos + 自己的 promptFile / projectDir（留空回落顶层 deliver）。
   // cfg.repos 一律摊平成产品仓库的并集，后续捞单/PR 扫描不用区分来源。

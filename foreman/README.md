@@ -12,6 +12,8 @@
 
 执行载体（配置 `agent`）：`noop` = 不开会话（默认）；`dws` = 豆包桌面端；`zcode` = ZCode CLI（TUI 常驻 herdr 窗格，可围观/插手/批权限）。
 
+`zcode` 会话收工后默认空闲 `zcode.idleExitSeconds`（默认 120 秒，0=关）就退掉 pane 里的 TUI 进程（保内存）；herdr 工作区/pane、账本条目与 zcode 会话库不动，会话历史仍可读，后续 `steer` / `notify` / `send` 来了在原 pane 里 `--resume <sessionId>` 重新拉起 TUI。
+
 ## 命令
 
 ```

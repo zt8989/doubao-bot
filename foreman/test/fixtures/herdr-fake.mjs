@@ -3,10 +3,11 @@
 // 状态存 HERDR_FAKE_STATE 指定的 JSON 文件；轮次时长 HERDR_FAKE_WORK_MS（默认 1200ms）；
 // HERDR_FAKE_BLOCK=1 时轮次永远 blocked（测权限拦截）。
 // HERDR_FAKE_GONE_MS=N：轮次开始 N ms 后 agent 注销（registered=false，模拟 TUI 进程退出）。
-// 支持的子命令：--version / status server / workspace create|close / pane run|read|send-keys /
+// 支持的子命令：--version / status server / workspace create|close / pane run|read|send-keys|process-info /
 // report-agent / agent get|list。轮次完成靠 agent get 时按时间翻转 working→idle 并推 seq。
 // waitFinished 的 status 轮询与驱动轮询会并发调 CLI：读改写必须拿锁串行，否则互相覆盖丢提交。
 import fs from "node:fs"
+import { spawn } from "node:child_process"
 
 const stateFile = process.env.HERDR_FAKE_STATE
 if (!stateFile) {
@@ -71,6 +72,25 @@ function replyFor(text) {
   return `reply(${t.slice(0, 60)})`
 }
 
+// pane 里的 TUI 进程：默认不起真进程（只抬账面）；HERDR_FAKE_TUI_PROC=1 时空闲退进程用例
+// 才 spawn 一个真长驻子进程，让驱动 SIGTERM 能真杀掉（pid 活死用 kill(pid, 0) 判）。
+function spawnTuiProc() {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" })
+  child.unref()
+  return child.pid
+}
+
+function tuiAlive(p) {
+  if (!p?.launched) return false
+  if (!p.tuiPid) return true // 账面模式：没有真进程，当活着
+  try {
+    process.kill(p.tuiPid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function completeIfDue(p, now = Date.now()) {
   if (p.status === "working" && p.workingSince && now - p.workingSince >= WORK_MS) {
     if (process.env.HERDR_FAKE_BLOCK === "1") return
@@ -116,13 +136,20 @@ try {
     const pane = rest[1]
     const text = rest.slice(2).join(" ")
     const p = state.panes[pane]
+    // 启动命令（首启或空闲退进程后再拉起）：环境前缀带 HERDR_ENV=1；否则是给 TUI 的 prompt。
+    const isLaunch = Boolean(!p?.launched || /^env (?:-i )?.*HERDR_ENV=1/.test(text))
     if (!p) {
       out({ error: { code: "pane_not_found", message: "no such pane" } })
-    } else if (!p.launched) {
-      // 第一次 pane run 是启动 runtime：记下启动命令行（测 --mode 拼装），摆 TUI 就绪画面
+    } else if (isLaunch) {
+      // 记下启动命令行（测 --mode/--resume 拼装），摆 TUI 就绪画面
       p.launched = true
       p.launchCmd = text
-      p.screen.push("Ask a task about this workspace", "◈ fake/glm ─ ◉ build ─ ctx 100%")
+      p.registered = false
+      p.status = "idle"
+      p.workingSince = 0
+      p.screen = ["Ask a task about this workspace", "◈ fake/glm ─ ◉ build ─ ctx 100%"]
+      p.tuiPid = process.env.HERDR_FAKE_TUI_PROC === "1" ? spawnTuiProc() : 0
+      p.tuiLaunches = (p.tuiLaunches ?? 0) + 1
       save(state)
       out({ id: "cli:pane:run", result: { type: "ok" } })
     } else {
@@ -140,7 +167,7 @@ try {
       console.error("no such pane")
       exitCode = 1
     } else {
-      const lines = p.launched ? [...p.screen] : ["(shell)"]
+      const lines = p.launched && tuiAlive(p) ? [...p.screen] : ["(shell)"]
       for (let i = 0; i < p.prompts.length; i++) {
         lines.push(`› ${p.prompts[i].slice(0, 40)}`)
         if (p.replies[i]) lines.push(p.replies[i])
@@ -161,6 +188,26 @@ try {
       }
       console.log(lines.slice(-Number(rest.at(-1) ?? 12)).join("\n"))
     }
+  } else if (cmd === "pane" && rest[0] === "process-info") {
+    const idx = rest.indexOf("--pane")
+    const pane = idx > 0 ? rest[idx + 1] : ""
+    const p = state.panes[pane]
+    const SHELL_PID = 999999999
+    const alive = Boolean(tuiAlive(p) && p?.tuiPid)
+    out({
+      id: "cli:pane:process_info",
+      result: {
+        type: "pane_process_info",
+        process_info: {
+          pane_id: pane,
+          shell_pid: SHELL_PID,
+          foreground_process_group_id: alive ? p.tuiPid : SHELL_PID,
+          foreground_processes: alive
+            ? [{ pid: p.tuiPid, argv: ["node", "/tmp/fake/zcode.cjs"], argv0: "node", cmdline: "node /tmp/fake/zcode.cjs --mode yolo", cwd: "/tmp", name: "node" }]
+            : [{ pid: SHELL_PID, argv: ["-zsh"], argv0: "zsh", cmdline: "-zsh", cwd: "/tmp", name: "zsh" }],
+        },
+      },
+    })
   } else if (cmd === "pane" && rest[0] === "send-keys") {
     const p = state.panes[rest[1]]
     if (p && rest[2] === "escape" && p.status === "working") {
@@ -182,7 +229,7 @@ try {
     out({ id: "cli:pane:report-agent", result: { type: "ok" } })
   } else if (cmd === "agent" && rest[0] === "get") {
     const p = state.panes[rest[1]]
-    if (!p || !p.registered) {
+    if (!p || !p.registered || !tuiAlive(p)) {
       out({ error: { code: "agent_not_found", message: "agent target not found" } })
     } else {
       completeIfDue(p)
@@ -194,7 +241,7 @@ try {
   } else if (cmd === "agent" && rest[0] === "list") {
     const agents = []
     for (const [pane, p] of Object.entries(state.panes)) {
-      if (p.registered) {
+      if (p.registered && tuiAlive(p)) {
         completeIfDue(p)
         agents.push({ pane_id: pane, agent: "zcode", agent_status: p.status })
       }
