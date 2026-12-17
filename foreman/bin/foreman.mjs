@@ -345,37 +345,12 @@ async function cmdService(pos, flags) {
 
 async function cmdSessions(_pos, flags) {
   const cfg = loadConfig(flags.config)
-  const { defaultLedgerPath } = await import("../src/zcodedrv.mjs")
-  const carrier = String(cfg.agent ?? "").trim().toLowerCase()
-  const ledgerFile = String(cfg.zcode?.ledger ?? "").trim() || defaultLedgerPath(cfg)
-  const sessions = []
-  if (fs.existsSync(ledgerFile)) {
-    try {
-      const data = JSON.parse(fs.readFileSync(ledgerFile, "utf8"))
-      for (const s of Object.values(data.sessions ?? {})) {
-        sessions.push({
-          name: s.name,
-          convId: s.convId,
-          sessionId: s.sessionId || "",
-          status: s.status,
-          error: s.error || "",
-          replyTail: String(s.lastReply ?? "").slice(-300),
-          updatedAt: s.updatedAt ? new Date(s.updatedAt).toISOString() : "",
-          resume: s.sessionId ? `zcode --resume ${s.sessionId}` : "首轮运行中，结束后出 sessionId",
-        })
-      }
-    } catch (e) {
-      throw new Error(`会话账本读不回：${ledgerFile}（${e.message}）`)
-    }
-  }
-  sessions.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")))
-  return out({
-    ok: true,
-    carrier,
-    ledger: ledgerFile,
-    sessions,
-    note: "zcode 载体的会话跑在 herdr 窗格里（herdr 里能看到 working/idle，可围观/插手/批权限）；sessionId 是从 zcode 会话库回查的，zcode --resume 可在终端续说（herdr 窗格没了也能救回会话）",
-  })
+  const carrier = String(cfg.agent ?? "noop").trim().toLowerCase() || "noop"
+  const { makeSessionAdapter } = await import("../src/workflow/adapters/session.mjs")
+  const adapter = makeSessionAdapter(cfg)
+  if (typeof adapter.sessions !== "function") throw new Error(`当前执行载体（${carrier}）不支持列会话账本`)
+  const r = await adapter.sessions()
+  return out({ ok: true, carrier, ...r })
 }
 
 async function cmdDoctor(pos, flags) {
@@ -777,7 +752,7 @@ serviceCmd
 
 program
   .command("sessions")
-  .description("zcode 载体会话账本：名字/状态/回复尾部 + zcode --resume 打开命令")
+  .description("会话账本：名字/状态/回复尾部 + 续说命令（按当前执行载体）")
   .action((_o, cmd) => cmdSessions([], { ...program.opts(), ...cmd.opts() }))
 
 program

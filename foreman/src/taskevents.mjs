@@ -170,7 +170,7 @@ export async function sweepDeliveryAlerts(ctx, { now = new Date(), watchers = []
       "【Foreman · 回投滞留告警】",
       `任务：${p.taskName || p.taskId || "（未命名）"}（工单 ${p.issueKey || "未绑定"}）`,
       `状态：${p.phase || "?"} 的结论已入箱超过 ${minutes} 分钟仍未送达（Inbox 事件 #${event.id}，已尝试 ${event.attempts} 次${lastError ? `，最后错误：${lastError}` : ""}）。`,
-      "请用 foreman sessions 查 replyTail 或 steer 补交，别让结论丢在队列里。",
+      "请用 foreman sessions 查 replyTail 或用 foreman message 补交，别让结论丢在队列里。",
     ].join("\n")
     await notify(text)
     book.markDeliveryAlert(alertKey, { taskId: String(p.taskId ?? ""), phase: String(p.phase ?? "") })
@@ -190,7 +190,7 @@ export async function sweepDeliveryAlerts(ctx, { now = new Date(), watchers = []
       "【Foreman · 假收工超时告警】",
       `任务：${w.name || w.target}（${w.target}）（工单 ${w.issueKey || "未绑定"}）`,
       `状态：任务包投出后超过 ${minutes} 分钟仍没有任何模型输出（出生画面判定于 ${led.observedAt}），轮次可能没启动。`,
-      "请用 foreman sessions 查 replyTail 或 steer 补交/重派。",
+      "请用 foreman sessions 查 replyTail 或用 foreman message 补交/重派。",
     ].join("\n")
     await notify(text)
     book.markDeliveryAlert(alertKey, { taskId: String(w.target) })

@@ -5,7 +5,24 @@
 // - 读状态会切窗口：优先用 runningMap() 读侧边栏，只有没在跑的才逐条 status；
 // - 通知会话用 open --no-wait 新建（openNew），执行会话用 open / send；
 // - 归档 = dws archive（会留一份 markdown 存档，不是删除）。
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { DwsDriver } from "../../dwsdrv.mjs"
+import { expandHome } from "../../util.mjs"
+
+// dws 的会话账本路径：cfg.dws.stateFile > ~/.dws/config.json 的 stateFile（相对配置目录）> ~/.dws/state.json。
+function dwsLedgerFile(cfg = {}) {
+  const explicit = String(cfg?.dws?.stateFile ?? "").trim()
+  if (explicit) return path.resolve(expandHome(explicit))
+  const cfgFile = path.join(os.homedir(), ".dws", "config.json")
+  try {
+    const raw = JSON.parse(fs.readFileSync(cfgFile, "utf8"))
+    const sf = String(raw?.stateFile ?? "").trim()
+    if (sf) return path.resolve(path.dirname(cfgFile), expandHome(sf))
+  } catch {}
+  return path.join(os.homedir(), ".dws", "state.json")
+}
 
 export class DoubaoSessionAdapter {
   constructor({ driver = null, cfg = {}, log = () => {} } = {}) {
@@ -72,6 +89,41 @@ export class DoubaoSessionAdapter {
 
   archive(target) {
     return this.driver.archive(target)
+  }
+
+  // 会话账本（foreman sessions 用）：读 dws 账本文件，附 dws 载体的续说命令。
+  sessions() {
+    const file = dwsLedgerFile(this.cfg)
+    const sessions = []
+    if (fs.existsSync(file)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(file, "utf8"))
+        for (const s of Object.values(data.sessions ?? {})) {
+          const reply = s.reply ?? {}
+          const finished = reply.finished !== false
+          const status = finished ? (reply.status && reply.status !== "Success" ? "error" : "done") : "running"
+          const name = String(s.name ?? "")
+          sessions.push({
+            name,
+            convId: String(s.convId ?? ""),
+            sessionId: String(s.convId ?? ""),
+            status,
+            error: String(reply.error ?? ""),
+            replyTail: String(reply.tail ?? reply.head ?? "").slice(-300),
+            updatedAt: s.updatedAt ? new Date(s.updatedAt).toISOString() : "",
+            resume: name ? `dws send "${name}" "<续说内容>"` : "",
+          })
+        }
+      } catch (e) {
+        throw new Error(`会话账本读不回：${file}（${e.message}）`)
+      }
+    }
+    sessions.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")))
+    return {
+      source: file,
+      sessions,
+      note: "豆包载体的会话由 dws 账本记录（单实例窗口）；续说用 dws send <会话名> \"<续说内容>\"",
+    }
   }
 
   // start：连接/检查窗口与登录态（doctor --start 用），透传驱动。

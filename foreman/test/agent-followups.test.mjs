@@ -249,7 +249,7 @@ test("C·纯 sweep：入箱超时的结论告警路由一次，同事件不重�
     assert.match(alerts[0], /回投滞留告警/)
     assert.match(alerts[0], /编码-684/, "告警带会话名")
     assert.match(alerts[0], /yyzl\/win-ai-harness#719/)
-    assert.match(alerts[0], /foreman sessions 查 replyTail 或 steer 补交/)
+    assert.match(alerts[0], /foreman sessions 查 replyTail 或用 foreman message 补交/)
     assert.ok(new Book(cfg.stateFile).deliveryAlerts[`inbox:${stale.id}`], "告警留去重标记")
 
     await sweepDeliveryAlerts(ctx, {})

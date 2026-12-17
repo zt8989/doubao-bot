@@ -3,6 +3,7 @@
 // 载体：zcode TUI 常驻 herdr 窗格。openExecution/send 阻塞到这轮跑完（pane run 投递 + 轮询
 // herdr 状态机）；通知/steer 投进 TUI 输入框自动排队、立即返回；无单实例窗口，可并行多张单；
 // 会话可被人在 herdr 里围观/插手/批权限。名字/伪 id/paneId 的互查与会话账本都在驱动层（zcodedrv）。
+import fs from "node:fs"
 import { ZcodeHerdrDriver, defaultLedgerPath } from "../../zcodedrv.mjs"
 
 export class ZcodeSessionAdapter {
@@ -65,6 +66,37 @@ export class ZcodeSessionAdapter {
 
   archive(target) {
     return this.driver.archive(target)
+  }
+
+  // 会话账本（foreman sessions 用）：读驱动账本文件，附 zcode 载体的续说命令。
+  sessions() {
+    const ledgerFile = this.driver.ledger.file || ""
+    const sessions = []
+    if (ledgerFile && fs.existsSync(ledgerFile)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(ledgerFile, "utf8"))
+        for (const s of Object.values(data.sessions ?? {})) {
+          sessions.push({
+            name: s.name,
+            convId: s.convId,
+            sessionId: s.sessionId || "",
+            status: s.status,
+            error: s.error || "",
+            replyTail: String(s.lastReply ?? "").slice(-300),
+            updatedAt: s.updatedAt ? new Date(s.updatedAt).toISOString() : "",
+            resume: s.sessionId ? `zcode --resume ${s.sessionId}` : "首轮运行中，结束后出 sessionId",
+          })
+        }
+      } catch (e) {
+        throw new Error(`会话账本读不回：${ledgerFile}（${e.message}）`)
+      }
+    }
+    sessions.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")))
+    return {
+      source: ledgerFile,
+      sessions,
+      note: "zcode 载体的会话跑在 herdr 窗格里（可围观/插手/批权限）；zcode --resume <sessionId> 可在终端续说（herdr 窗格没了也能救回会话）",
+    }
   }
 
   // start：doctor --start 用——查 herdr 版本/server/runtime/插件四项。

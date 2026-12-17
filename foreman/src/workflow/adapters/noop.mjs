@@ -64,6 +64,11 @@ export class NoopSessionAdapter {
     return { ok: true, noop: true }
   }
 
+  // 会话账本（foreman sessions 用）：noop 不开真实会话。
+  async sessions() {
+    return { source: "", sessions: [], note: "当前执行载体是 noop：不开真实会话，账本恒空" }
+  }
+
   // ---- 兼容旧调用面（orchestrator / 既有代码直接当 DwsDriver 用） ----
   open(args) {
     return this.openExecution(args)
