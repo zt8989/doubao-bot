@@ -213,7 +213,7 @@ class FmSidebar extends LitElement {
                 title="清理所有灰色会话（已完成 / 出错 / 进程已退出）"
                 aria-label="清理所有灰色会话"
                 @click=${(e) => { e.stopPropagation(); emit(this, "sessions-clean") }}
-              >🗑️</button>
+              ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M6.5 7l.8 11.2A1.8 1.8 0 0 0 9.1 20h5.8a1.8 1.8 0 0 0 1.8-1.8L17.5 7M10 11v5.5M14 11v5.5"/></svg></button>
             </div>
             <button
               class=${"side-session" + (conv === "" ? " is-active" : "")}
@@ -956,7 +956,7 @@ class FmSessionMenu extends LitElement {
               title="清理所有灰色会话（已完成 / 出错 / 进程已退出）"
               aria-label="清理所有灰色会话"
               @click=${(e) => { e.stopPropagation(); emit(this, "sessions-clean") }}
-            >🗑️</button>
+            ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M6.5 7l.8 11.2A1.8 1.8 0 0 0 9.1 20h5.8a1.8 1.8 0 0 0 1.8-1.8L17.5 7M10 11v5.5M14 11v5.5"/></svg></button>
           </div>
           <p class="hint">点一条进完整聊天；消息发送走 Router（当前）</p>
         </div>
