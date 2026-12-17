@@ -40,6 +40,9 @@ function makeSocketAdapter({ dir, socketPath, logs }) {
     adapter,
     logs: got,
     cleanup: () => {
+      try {
+        adapter.driver.dispose()
+      } catch {}
       if (prev.state === undefined) delete process.env.HERDR_FAKE_STATE
       else process.env.HERDR_FAKE_STATE = prev.state
       if (prev.settings === undefined) delete process.env.ZCODE_CLI_SETTINGS_FILE
@@ -154,6 +157,8 @@ test("socket 模式：事件缓存生效——状态变更经推送即时反映�
     fs.rmSync(dir, { recursive: true, force: true })
   })
   putEntry(adapter, "sock-9", "wS:p9")
+  // 常驻服务启动时会挂 onAgentStatusChange → 事件 feed 在此启动（懒启动）
+  adapter.driver.onAgentStatusChange(() => {})
   // 第一轮：缓存未命中 → agent list 对账
   const map1 = await adapter.runningMap()
   assert.equal(map1["sock-9"]?.running, true)

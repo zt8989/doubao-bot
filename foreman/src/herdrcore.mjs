@@ -211,7 +211,10 @@ export class HerdrCoreClient {
         if (feed.closed) break
         feed.attempts++
         const delay = immediate ? 0 : Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** feed.attempts)
-        if (delay > 0) await new Promise((r) => setTimeout(r, delay))
+        if (delay > 0) await new Promise((r) => {
+          const t = setTimeout(r, delay)
+          t.unref?.()
+        })
       }
     }
     run().catch((e) => console.error(`[dbg] run() 终止：${e?.stack || e}`))
@@ -238,6 +241,7 @@ export class HerdrCoreClient {
       let buffer = ""
       let acked = false
       const subSock = net.connect(p)
+      subSock.unref?.()
       feed.sock = subSock
       const finish = (err) => {
         if (feed.sock !== subSock) return
@@ -248,6 +252,7 @@ export class HerdrCoreClient {
         err ? reject(err) : resolve()
       }
       const ackTimer = setTimeout(() => finish(new HerdrCoreError("feed ack 超时", { code: "ack_timeout" })), 10000)
+      ackTimer.unref?.()
       subSock.on("data", (chunk) => {
         buffer += chunk.toString("utf8")
         let idx
@@ -313,12 +318,14 @@ export class HerdrCoreClient {
         const p = this.#path()
         if (!p || !fs.existsSync(p)) throw this.#fail(`socket 不存在：${p || "（未解析到）"}`)
         const subSock = net.connect(p)
+        subSock.unref?.()
         subSock.setNoDelay(true)
         let buffer = ""
         let acked = false
         const ackTimer = setTimeout(() => {
           if (!acked) this.#lose(sub, subSock, "订阅 ack 超时")
         }, ackTimeoutMs)
+        ackTimer.unref?.()
         subSock.on("data", (chunk) => {
           buffer += chunk.toString("utf8")
           let idx
@@ -392,6 +399,9 @@ export class HerdrCoreClient {
   }
 
   close() {
+    try {
+      this.feed?.close?.()
+    } catch {}
     for (const sub of this.activeSubs) {
       sub.closed = true
     }

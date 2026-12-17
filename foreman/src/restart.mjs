@@ -66,5 +66,9 @@ export async function sessionsSnapshot(cfg, log = () => {}) {
     return { ok: true, statusSource: "runningMap", statusError: "", running }
   } catch (e) {
     return { ok: true, statusSource: "unavailable", statusError: String(e?.message ?? e).slice(0, 160), running: [] }
+  } finally {
+    try {
+      adapter.driver?.dispose?.()
+    } catch {}
   }
 }

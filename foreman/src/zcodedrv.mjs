@@ -424,7 +424,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       : null
     this.#coreFallbackAt = 0
     // 事件 feed（feat/herdr-core 阶段二）：agent 状态变化实时推缓存 + 触发回调（service 用它即时唤醒 watch）。
-    if (this.core) this.#startFeed()
+    // 懒启动：等 onAgentStatusChange 挂回调时才连 feed——CLI 这类短命进程建适配器后不会留常驻 socket。
     // 权限模式拼进 TUI 启动命令（--mode 是「本次启动生效」旗标，不动 zcode 全局设置）。
     this.mode = String(mode ?? "").trim() || "yolo"
     // env -i 白名单起 TUI（配置 zcode.cleanEnv=true 全局生效；单会话可用 openNew 的 cleanEnv 覆盖）。
@@ -633,8 +633,10 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   }
 
   // 注册 agent 状态变化回调（socket 事件推送驱动；未启用 socket 时不会被调用）。
+  // 常驻服务启动时挂这个回调，事件 feed 就在此刻启动（幂等）。
   onAgentStatusChange(cb) {
     this.#statusChangeCb = cb
+    if (this.core && !this.core.feed) this.#startFeed()
   }
 
   // socket 降级日志：一分钟最多一条，防止 server 挂掉时刷屏。
@@ -1338,9 +1340,12 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
       .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
   }
 
-  // 停掉所有空闲退进程定时器（服务收口/测试清场用）。
+  // 停掉后台定时器与 herdr 事件 feed（服务收口/测试清场/短命 CLI 用）。
   dispose() {
     for (const key of [...this.idleExitTimers.keys()]) this.cancelIdleExit(key)
+    try {
+      this.core?.feed?.close?.()
+    } catch {}
   }
 
   async archive(target) {
