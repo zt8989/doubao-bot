@@ -669,6 +669,30 @@ test("空闲退进程：收工满 idleExitSeconds 退 TUI 进程，账本与 her
   }
 })
 
+test("重新拉起等真就绪：启动画面（旧屏页脚+正在启动）不算就绪，就绪前的 prompt 不被吞", async () => {
+  process.env.HERDR_FAKE_TUI_PROC = "1"
+  process.env.HERDR_FAKE_READY_DELAY_MS = "1800"
+  const { adapter, dir, cleanup } = makeHerdrAdapter({ workMs: 200, idleExitSeconds: 0.4 })
+  try {
+    await adapter.openExecution({ name: "启动画面会话", prompt: "第一轮" })
+    const entry = adapter.driver.resolve("启动画面会话")
+    const pid0 = JSON.parse(fs.readFileSync(path.join(dir, "herdr-fake-state.json"), "utf8")).panes[entry.paneId].tuiPid
+    assert.equal(await waitPidGone(pid0), true, "前置：空闲退进程生效")
+    const t0 = Date.now()
+    const r = await adapter.driver.send("启动画面会话", "第二轮")
+    assert.equal(r.ok, true)
+    assert.ok(Date.now() - t0 >= 1500, "必须等 TUI 真就绪才投递（启动画面不算就绪）")
+    assert.match(r.response, /reply\(第二轮\)/)
+    const pane = JSON.parse(fs.readFileSync(path.join(dir, "herdr-fake-state.json"), "utf8")).panes[entry.paneId]
+    assert.deepEqual(pane.prompts, ["第二轮"], "第二轮 prompt 真投进 TUI（没在启动画面被吞）")
+    assert.doesNotMatch(adapter.driver.resolve("启动画面会话").lastReply, /正在启动 ZCode/)
+  } finally {
+    delete process.env.HERDR_FAKE_TUI_PROC
+    delete process.env.HERDR_FAKE_READY_DELAY_MS
+    cleanup()
+  }
+})
+
 test("空闲退进程：宽限内又来新轮（在跑）不退进程，新轮收工后重新计时再退", async () => {
   process.env.HERDR_FAKE_TUI_PROC = "1"
   const { adapter, dir, cleanup } = makeHerdrAdapter({ workMs: 1500, idleExitSeconds: 1.5 })

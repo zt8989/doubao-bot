@@ -543,8 +543,13 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   async #waitReady(paneId, { timeoutMs = READY_TIMEOUT_MS } = {}) {
     const started = Date.now()
     while (Date.now() - started < timeoutMs) {
-      const text = await this.#readPane(paneId, 12).catch(() => "")
-      if (/Ask a task about this|◈ .+ ─ ◉ /i.test(text)) return
+      const raw = await this.#readPane(paneId, 12).catch(() => "")
+      const text = ZcodeHerdrDriver.#plainText(raw)
+      // 只看末尾几行：重启 TUI 时旧屏页脚还在滚屏里，整屏匹配会把启动画面当就绪（2026-12-17 丢失消息）；
+      // 启动画面（正在启动 ZCode… / 按 Ctrl+C 取消）显式不算就绪。
+      const tail = text.split("\n").map((l) => l.trim()).filter(Boolean).slice(-5).join("\n")
+      const splash = /正在启动\s*ZCode|按\s*Ctrl\+C\s*取消|ZCode\s*启动中/i.test(tail)
+      if (!splash && /Ask a task about this|◈ .+ ─ ◉ /i.test(tail)) return
       await sleep(1500)
     }
     throw new ZcodeError(HERDR_ERRORS.herdr_not_ready, { code: "herdr_not_ready" })

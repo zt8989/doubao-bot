@@ -142,12 +142,17 @@ try {
       out({ error: { code: "pane_not_found", message: "no such pane" } })
     } else if (isLaunch) {
       // 记下启动命令行（测 --mode/--resume 拼装），摆 TUI 就绪画面
+      const oldScreen = p.screen ?? []
       p.launched = true
       p.launchCmd = text
       p.registered = false
       p.status = "idle"
       p.workingSince = 0
+      p.prompts = []
+      p.replies = []
+      p.readyAt = Date.now() + Number(process.env.HERDR_FAKE_READY_DELAY_MS ?? 0)
       p.screen = ["Ask a task about this workspace", "◈ fake/glm ─ ◉ build ─ ctx 100%"]
+      p.splashPrev = oldScreen.slice(-3) // 模拟重启时旧屏页脚还在滚屏里
       p.tuiPid = process.env.HERDR_FAKE_TUI_PROC === "1" ? spawnTuiProc() : 0
       p.tuiLaunches = (p.tuiLaunches ?? 0) + 1
       save(state)
@@ -167,7 +172,13 @@ try {
       console.error("no such pane")
       exitCode = 1
     } else {
-      const lines = p.launched && tuiAlive(p) ? [...p.screen] : ["(shell)"]
+      // 启动画面期：保留旧屏尾部滚屏（含旧页脚）+ 启动画面两行，整屏能匹配到旧页脚但末尾不是就绪页脚
+      const launching = p.readyAt && Date.now() < p.readyAt
+      const lines = !p.launched || !tuiAlive(p)
+        ? ["(shell)"]
+        : launching
+          ? [...(p.splashPrev ?? []), "正在启动 ZCode…", " 按 Ctrl+C 取消"]
+          : [...p.screen]
       for (let i = 0; i < p.prompts.length; i++) {
         lines.push(`› ${p.prompts[i].slice(0, 40)}`)
         if (p.replies[i]) lines.push(p.replies[i])
