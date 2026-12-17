@@ -1,7 +1,7 @@
 // 聊天消息投递确认：转录出现消息才算成功，超时回 Inbox 重试。
 import test from "node:test"
 import assert from "node:assert/strict"
-import { confirmChatDelivered } from "../src/service.mjs"
+import { confirmChatDelivered, createChatMessageHandler } from "../src/service.mjs"
 
 const EVENTS = [{ text: "创建工单 知识库话术改成如下" }]
 const now = Date.now()
@@ -109,4 +109,61 @@ test("会话一直跑：硬上限 maxWaitMs 到点抛错，不无限等", async 
     () => confirmChatDelivered(ctx, EVENTS, now, { stream, timeoutMs: 20, pollMs: 1, sleep: instant, runningFn: async () => true, maxWaitMs: 60 }),
     /投递确认失败/,
   )
+})
+
+
+test("createChatMessageHandler：看门狗后台跑，不阻塞事件完成（不再挂 processing）", async () => {
+  const logs = []
+  const cleared = []
+  let confirmCalls = 0
+  const ctx = {
+    log: (m) => logs.push(m),
+    feishu: { markProcessing: () => {}, clearProcessing: () => cleared.push("feishu") },
+    wechat: { markProcessing: () => {}, clearProcessing: () => cleared.push("wechat") },
+    chat: { deliver: async () => ({ ok: true, convId: "router-1" }) },
+    cfg: {},
+  }
+  const handler = createChatMessageHandler(ctx, {
+    // 永不结束的看门狗：旧实现 await 它，事件就永远挂在 processing
+    confirm: () => { confirmCalls += 1; return new Promise(() => {}) },
+  })
+  const t0 = Date.now()
+  const r = await handler([{ id: 1, text: "你好" }])
+  assert.equal(r.ok, true)
+  assert.ok(Date.now() - t0 < 500, "deliver 成功即返回，不等看门狗")
+  await new Promise((res) => setTimeout(res, 10))
+  assert.equal(confirmCalls, 1, "看门狗已后台启动")
+  assert.deepEqual(cleared, [], "看门狗没结束前保持处理中指示")
+})
+
+test("createChatMessageHandler：看门狗超时只告警留痕并熄灭处理中；deliver 失败才回 Inbox 重试", async () => {
+  const logs = []
+  const cleared = []
+  const events = []
+  const ctx = {
+    log: (m) => logs.push(m),
+    consoleStore: { event: (e) => events.push(e) },
+    feishu: { markProcessing: () => {}, clearProcessing: () => cleared.push("feishu") },
+    wechat: { markProcessing: () => {}, clearProcessing: () => cleared.push("wechat") },
+    chat: { deliver: async () => ({ ok: true }) },
+    cfg: {},
+  }
+  const handler = createChatMessageHandler(ctx, {
+    confirm: async () => { throw new Error("投递确认失败（30s 内转录里尚未出现）") },
+  })
+  const r = await handler([{ id: 1, text: "被吞的消息" }])
+  assert.equal(r.ok, true, "deliver 成功即算投递成功")
+  await new Promise((res) => setTimeout(res, 10))
+  assert.ok(logs.some((m) => /\[看门狗\].*未上转录/.test(m)), "超时告警留痕")
+  assert.equal(events[0]?.kind, "chat_confirm_timeout")
+  assert.deepEqual(cleared.sort(), ["feishu", "wechat"], "看门狗结束熄灭处理中指示")
+
+  // deliver 本身失败（pane 死 / agent_gone）：抛错让 Worker 放回 Inbox 重试
+  cleared.length = 0
+  const bad = createChatMessageHandler(
+    { ...ctx, chat: { deliver: async () => { throw new Error("agent target not found") } } },
+    { confirm: async () => {} },
+  )
+  await assert.rejects(() => bad([{ id: 2, text: "x" }]), /agent target not found/)
+  assert.deepEqual(cleared.sort(), ["feishu", "wechat"], "投递失败也要熄灭处理中指示")
 })

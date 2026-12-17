@@ -320,6 +320,54 @@ async function killStaleServeInstance(paths, log) {
 
 // 派单请求：账本记 handed（占槽，容量纪律照旧），事件投 router，由它作为唯一编排者接手。
 // 不建任何编排/工作会话——router 消费事件后在会话内用内部 sub agent 完成编码与审查。
+// chat.message 的 Worker 处理器（导出供测试）：写进 router 队列即投递成功（方案 B）；
+// 转录确认是后台看门狗——不阻塞事件完成，也不堵 Worker 队列（之前 await 它会把事件挂在
+// processing 最长 10 分钟：router 在跑时确认窗顺延，期间界面一直「投递中」）。
+export function createChatMessageHandler(ctx, { confirm = confirmChatDelivered } = {}) {
+  return (batch) => {
+    const events = Array.isArray(batch) ? batch : [batch]
+    try {
+      ctx.feishu?.markProcessing?.(events)
+    } catch {}
+    try {
+      ctx.wechat?.markProcessing?.(events)
+    } catch {}
+    const since = Date.now() - 2000
+    const clearProcessing = () => {
+      try {
+        ctx.feishu?.clearProcessing?.()
+      } catch {}
+      try {
+        ctx.wechat?.clearProcessing?.()
+      } catch {}
+    }
+    return ctx.chat
+      .deliver(events)
+      .then((result) => {
+        // 看门狗后台跑：超时只告警留痕，事件已完成、不触发重试（重试重新注入=重复投递）。
+        let watchdog
+        try {
+          watchdog = confirm(ctx, events, since, { runningFn: routerRunningFn(ctx) })
+        } catch (e) {
+          watchdog = Promise.reject(e)
+        }
+        Promise.resolve(watchdog)
+          .catch((e) => {
+            const texts = events.map((ev) => String(ev?.text ?? "").slice(0, 40)).join(" | ")
+            ctx.log?.(`[看门狗] chat.message 注入 router 队列后未上转录（疑似被吞，请人工核对 router 会话）：${texts} —— ${e.message}`)
+            ctx.consoleStore?.event({ kind: "chat_confirm_timeout", detail: texts })
+          })
+          .finally(clearProcessing)
+        return result
+      })
+      .catch((e) => {
+        // 只有 steer 本身失败（pane 死 / agent_gone / router 不存在）才算投递失败，事件回 Inbox 重试。
+        clearProcessing()
+        throw e
+      })
+  }
+}
+
 export async function startServer({ cfg, book: _book, driver, log = () => {}, mail = null }) {
   const paths = servicePaths(cfg)
   fs.mkdirSync(path.dirname(paths.pidFile), { recursive: true })
@@ -619,49 +667,7 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, ma
       // 进了会话（2026-11-27 #353 实测 pane run 报成功但输入被吞），超时未出现就回 Inbox 重试。
       // 确认窗口带会话态：router 在跑时消息排队等 turn 收工才上转录，deadline 顺延，
       // 否则固定 30s 会把排队误判成丢失、重试重复投递（2026-12-09 飞书消息反复投送事故）。
-      "chat.message": (batch) => {
-        const events = Array.isArray(batch) ? batch : [batch]
-        try {
-          ctx.feishu?.markProcessing?.(events)
-        } catch {}
-        try {
-          ctx.wechat?.markProcessing?.(events)
-        } catch {}
-        // 2026-12-11 用户令（方案 B）：与 task.update 同语义——写进 router 队列即投递成功，
-        // 事件完成。转录确认降级为**看门狗**（后台跑，不阻塞完成、不触发重试）：超时只告警，
-        // 防的就是 2026-11-27 #353「报成功但输入被吞」的静默丢失。重试重新注入是
-        // 12-09 飞书 7 连发与今日 attempts=46 的根源，一并去除。
-        const since = Date.now() - 2000
-        return ctx.chat
-          .deliver(events)
-          .then(async (result) => {
-            try {
-              await confirmChatDelivered(ctx, events, since, { runningFn: routerRunningFn(ctx) })
-            } catch (e) {
-              const texts = events.map((ev) => String(ev?.text ?? "").slice(0, 40)).join(" | ")
-              ctx.log?.(`[看门狗] chat.message 注入 router 队列后未上转录（疑似被吞，请人工核对 router 会话）：${texts} —— ${e.message}`)
-              ctx.consoleStore?.event({ kind: "chat_confirm_timeout", detail: texts })
-            } finally {
-              try {
-                ctx.feishu?.clearProcessing?.()
-              } catch {}
-              try {
-                ctx.wechat?.clearProcessing?.()
-              } catch {}
-            }
-            return result
-          })
-          .catch((e) => {
-            // 只有 steer 本身失败（pane 死 / agent_gone / router 不存在）才算投递失败，事件回 Inbox 重试。
-            try {
-              ctx.feishu?.clearProcessing?.()
-            } catch {}
-            try {
-              ctx.wechat?.clearProcessing?.()
-            } catch {}
-            throw e
-          })
-      },
+      "chat.message": createChatMessageHandler(ctx),
       "task.update": async (batch) => {
         const delivered = []
         for (const event of batch) delivered.push(await deliverTaskUpdate(ctx, event))
@@ -737,6 +743,14 @@ ${String(item.prompt ?? "").trim()}
     scheduler.executors = buildScheduleExecutors()
     scheduler.sync(scheduleDefinitions(cfg))
     saveScheduleSettings(inbox, cfg)
+  }
+  // 启动恢复：上次进程留下的 processing 事件（旧 run_id 的 lease 还没到期）放回 pending 立即重领，
+  // 否则界面一直停在「投递中」直到 15 分钟 lease 过期（服务单实例，旧实例不可能再完成它们）。
+  try {
+    const reclaimed = inbox.reclaimProcessing?.() ?? 0
+    if (reclaimed) log(`Inbox 启动恢复：${reclaimed} 条 processing 事件放回 pending 重领`)
+  } catch (e) {
+    log(`Inbox 启动恢复失败：${e.message}`)
   }
   worker.start()
   dispatcher.start()

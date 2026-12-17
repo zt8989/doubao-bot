@@ -337,6 +337,22 @@ test("append 合并：同组 pending 文本追加、available_at 固定首条投
   assert.equal(other.status, "pending")
 })
 
+test("reclaimProcessing：进程重启把上一实例的 processing 放回 pending 立即重领", () => {
+  const store = new InboxStore(new DatabaseSync(":memory:"))
+  const { id } = store.enqueue({ kind: "chat.message", text: "重启前卡住的", payload: {} })
+  store.claimBatch(new Date(), { leaseMs: 900000 })
+  assert.equal(store.get(id).status, "processing", "前置：已被认领")
+  const reclaimed = store.reclaimProcessing()
+  assert.equal(reclaimed, 1)
+  const after = store.get(id)
+  assert.equal(after.status, "pending")
+  assert.equal(after.runId, "")
+  assert.equal(after.leaseUntil, "")
+  const batch = store.claimBatch(new Date(), { leaseMs: 900000 })
+  assert.deepEqual(batch.map((e) => e.id), [id], "放回的 pending 立即可被重领")
+  assert.equal(store.get(id).attempts, 2)
+})
+
 test("replace 合并（task.update 口径）不受 append 影响：同类 pending 仍被最新替换", () => {
   const store = new InboxStore(new DatabaseSync(":memory:"))
   store.enqueue({ kind: "task.update", text: "旧", payload: {}, dedupeKey: "t:1a", coalesceKey: "task:x:update" })

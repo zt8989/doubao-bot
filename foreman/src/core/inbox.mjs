@@ -204,6 +204,15 @@ export class InboxStore {
     return Object.fromEntries(rows.map((row) => [row.status, Number(row.count)]))
   }
 
+  // 进程重启恢复：上一实例留下的 processing 事件（旧 run 不可能再完成）统一放回 pending 等重领。
+  // 不这样做只能干等 lease（默认 15 分钟）到期，界面会一直显示「投递中」。
+  reclaimProcessing(now = new Date()) {
+    const out = this.db.prepare(
+      "UPDATE agent_inbox SET status = 'pending', run_id = '', lease_until = NULL, updated_at = ? WHERE status = 'processing'",
+    ).run(iso(now))
+    return Number(out.changes ?? 0)
+  }
+
   pendingCount(now = new Date()) {
     return Number(this.db.prepare("SELECT COUNT(*) AS count FROM agent_inbox WHERE status = 'pending' AND available_at <= ?").get(iso(now)).count)
   }
