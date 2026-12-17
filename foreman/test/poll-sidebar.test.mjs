@@ -5,7 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { pollOnce, watchTargetsForPane } from "../src/service.mjs"
+import { pollOnce, handleWatchExit, watchTargetsForPane } from "../src/service.mjs"
 import { Book } from "../src/book.mjs"
 import { InboxStore, AgentWorker } from "../src/core/inbox.mjs"
 import { deliverTaskUpdate, enqueueWatchExit, deliverWatchExit } from "../src/taskevents.mjs"
@@ -330,6 +330,44 @@ test("空闲保管中的 watcher：TUI 进程已不在 → 推退出事件并摘
 
     await drain()
     assert.equal(calls.queued.length, 1, "退出事件由 Worker 投给 notifyTo")
+  } finally {
+    inbox.close?.()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("watch.exit 即时回调摘条目与轮询竞态：本轮跳过不崩，下一轮清单不再含它", async () => {
+  // 事故复刻（agent_inbox #1861，2026-12-17 08:19）：pollOnce 循环在 await 间隙，
+  // pane 退出即时回调 handleWatchExit 摘掉还没轮到的监听条目 → 循环里
+  // state.watchers.get 取到 undefined，rec.lastPhase 写点崩掉整轮轮询。
+  const { ctx, calls, dir, inbox } = mkCtx({
+    runningMap: async () => ({
+      "conv-a": { running: false, title: "正常收工中" },
+      "conv-b": { running: true, title: "被空闲退出的" },
+    }),
+    status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
+  })
+  try {
+    new Book(ctx.cfg.stateFile).setWatch({ target: "conv-b", name: "w2", issueKey: "demo/demo#1", repo: "demo/demo", number: 1, notifyTo: "boss" })
+    // conv-a 的 status 读取模拟 await 间隙：此刻外部即时回调摘走 conv-b（循环还没轮到它）
+    const origStatus = ctx.session.status
+    ctx.session.status = async (...a) => {
+      const out = handleWatchExit(ctx, "conv-b", { reason: "idle-exit" })
+      assert.equal(out.ok, true, "即时回调摘条目成功（先入箱后删行）")
+      return origStatus(...a)
+    }
+    const r = await pollOnce(ctx) // 修复前：这里抛 TypeError（rec undefined）
+    assert.equal(r.checked, 2, "被摘条目本轮检查过但跳过，计入 checked")
+    assert.equal(r.settled, 1, "conv-a 的收工处理不受影响")
+
+    const exits = inbox.list({}).filter((e) => e.kind === "watch.exit")
+    assert.equal(exits.length, 1, "退出事件已由即时回调入箱")
+    assert.equal(exits[0].payload.taskId, "conv-b")
+
+    const r2 = await pollOnce(ctx) // 下一轮清单重建
+    assert.equal(r2.checked, 1, "下一轮不再检查已摘 target")
+    assert.equal(ctx.state.watchers.has("conv-b"), false, "重建后的内存清单不含已摘条目")
+    assert.equal(new Book(ctx.cfg.stateFile).watch.length, 1, "book.watch 只剩 conv-a")
   } finally {
     inbox.close?.()
     fs.rmSync(dir, { recursive: true, force: true })

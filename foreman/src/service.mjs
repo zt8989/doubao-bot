@@ -1064,6 +1064,10 @@ export async function pollOnce(ctx) {
     for (const w of watchers) {
       out.checked++
       const rec = state.watchers.get(String(w.target))
+      // 本轮运行中条目可能已被 watch.exit 即时回调摘除（pane 退出回调不走 state.polling 闸门，
+      // 可插进上面任一 await 间隙）：退出已即时入箱处理完毕，本轮跳过即可，
+      // 下一轮清单重建自然不再含它。判空一次覆盖下面全部 rec.lastPhase 写点。
+      if (!rec) continue
       const key = String(w.target)
       const side = sidebar?.[key]
       // 监听的主判据就是侧边栏的 running：
