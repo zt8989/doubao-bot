@@ -9,7 +9,7 @@ import { nowIso, sleep, inWorkHours } from "./util.mjs"
 import { Book } from "./book.mjs"
 import { createChatStreamSource } from "./chatstream.mjs"
 import { orchestratorInfo, orchestratorTarget, sessionFlowEnabled, openWorkSession } from "./sessionflow.mjs"
-import { enqueueTaskUpdate, deliverTaskUpdate, finishDeliveryGuard, finalReplyUnborn, turnFailedShape, TURN_FAILED_RESUME_TEXT, turnFailedMissing, sweepDeliveryAlerts } from "./taskevents.mjs"
+import { enqueueTaskUpdate, deliverTaskUpdate, enqueueWatchExit, deliverWatchExit, finishDeliveryGuard, finalReplyUnborn, turnFailedShape, TURN_FAILED_RESUME_TEXT, turnFailedMissing, sweepDeliveryAlerts } from "./taskevents.mjs"
 import { WorkflowEngine } from "./workflow/engine.mjs"
 import { makeSessionAdapter } from "./workflow/adapters/session.mjs"
 import { createChatWorkflow } from "./workflow/chat.mjs"
@@ -578,6 +578,23 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, ma
     zcodeDriver.onAgentStatusChange(() => wake())
     log(`herdr 事件唤醒已挂接：agent 状态变化即时触发 watch`)
   }
+  // watcher 生命周期闭环（2026-12-17 用户令）：pane 关闭/归档与服务主动空闲退进程的那一刹那，
+  // 即时推 watch.exit 入箱并摘监听行；socket 不可用或事件丢失由轮询的 gone/idle 分支兜底（≤一个周期）。
+  // feed 事件给的是 paneId，监听行的 target 是派单句柄（伪 id/convId）：扫账本把 paneId 换算回
+  // 派单句柄（同 pane 的 key/convId/sessionId 都是同一会话的别名，命中其一即可）。
+  if (zcodeDriver && typeof zcodeDriver.onPaneGone === "function") {
+    zcodeDriver.onPaneGone((paneId, meta = {}) => {
+      try {
+        const reason = String(meta.reason ?? "pane-closed")
+        for (const t of watchTargetsForPane(zcodeDriver.ledger, paneId)) {
+          const out = handleWatchExit(ctx, t, { reason })
+          if (out.ok && !out.skipped) log(`watcher 退出 ${t}：watch.exit 已入箱（→ ${out.owner}），监听已摘除`)
+        }
+      } catch (e) {
+        log(`watcher 退出处理失败 ${paneId}：${e.message}（轮询兜底会重试）`)
+      }
+    })
+  }
 
   const doPrPoll = null
   const doPickup = null
@@ -671,6 +688,12 @@ export async function startServer({ cfg, book: _book, driver, log = () => {}, ma
       "task.update": async (batch) => {
         const delivered = []
         for (const event of batch) delivered.push(await deliverTaskUpdate(ctx, event))
+        return delivered
+      },
+      // watcher 退出事件（2026-12-17）：queue 给归属 Agent，不在侧边栏兜底交路由。
+      "watch.exit": async (batch) => {
+        const delivered = []
+        for (const event of batch) delivered.push(await deliverWatchExit(ctx, event))
         return delivered
       },
     },
@@ -954,6 +977,48 @@ ${String(item.prompt ?? "").trim()}
   }
 }
 
+// paneId → 派单句柄集合：监听行的 target 是派单时返回的句柄（伪 id/convId），herdr feed 事件
+// 给的是 paneId——扫会话账本互查，同 pane 的 key/convId/sessionId 都是同一会话的别名。
+export function watchTargetsForPane(ledger, paneId) {
+  const pid = String(paneId ?? "").trim()
+  const targets = new Set()
+  if (!pid) return targets
+  for (const e of Object.values(ledger?.data?.sessions ?? {})) {
+    if (String(e?.paneId ?? "") !== pid) continue
+    for (const k of [e.convId, e.key, e.sessionId]) {
+      const v = String(k ?? "").trim()
+      if (v) targets.add(v)
+    }
+  }
+  return targets
+}
+
+// ---- watcher 生命周期闭环（2026-12-17 用户令）----
+// 被监听进程退出（归档/pane 关闭/空闲退进程/TUI 外部退出）的统一入口：
+// ① 推一条 watch.exit 入箱（投 notifyTo，解析不到回落 router）——先入箱后删行，至少一次；
+// ② 摘掉监听行（book.watch + 内存 watchers），status 列表随之收敛。
+// 幂等：入箱 dedupeKey=watch.exit:<target> 永久去重，摘行后不再有该 watcher。
+// push=false 是存量处置：部署前已标记 gone 的监听不补推事件（收工结论早已投过，补推只是噪音），只静默摘行。
+export function handleWatchExit(ctx, target, { reason = "", detectedAt = new Date(), push = true } = {}) {
+  const key = String(target ?? "").trim()
+  if (!key) return { ok: false, reason: "bad-target" }
+  const book = new Book(ctx.cfg.stateFile)
+  const watcher = (book.watch ?? []).find((w) => String(w?.target ?? "") === key)
+  if (!watcher) return { ok: true, skipped: "no-watch" } // 已摘过（重复事件/轮询兜底撞上即时回调）
+  let published = null
+  if (push) {
+    try {
+      published = enqueueWatchExit({ ...ctx, book }, { watcher, reason, detectedAt })
+    } catch (e) {
+      return { ok: false, reason: `enqueue-failed:${e.message}` } // 入箱失败：不摘行，下一轮/下一个事件重试
+    }
+    if (!published.ok) return published // 无 inbox/无账本/无归属：不摘行，归属齐了再推
+  }
+  book.delWatch(key)
+  ctx.state.watchers?.delete(key)
+  return published ?? { ok: true, skipped: "silent-clean" }
+}
+
 // 跑一轮：现读 book → 观察 watcher 状态与最终回复 → 只写 task.update Inbox；Worker 投递后才消费指纹。
 export async function pollOnce(ctx) {
   const { state, cfg, session, log } = ctx
@@ -979,6 +1044,23 @@ export async function pollOnce(ctx) {
       }
     }
 
+    // 空闲保管 watcher 的 TUI 探活（每轮至多读一次 agent 清单；读不到=未知，不当退出）。
+    // watcher.target 是派单句柄（伪 id/convId），要先经会话账本换算成 paneId 再对 agent 清单——
+    // 直接拿 target 判会把活会话误判成退出。账本解析不到或没有 paneId 的一律不当退出。
+    let livePanes
+    let livePanesRead = false
+    const tuiGone = async (target) => {
+      const ledger = session?.driver?.ledger
+      if (typeof session?.livePaneIds !== "function" || typeof ledger?.resolve !== "function") return false
+      const paneId = String(ledger.resolve(target)?.paneId ?? "").trim()
+      if (!paneId) return false
+      if (!livePanesRead) {
+        livePanesRead = true
+        livePanes = await session.livePaneIds().catch(() => null)
+      }
+      return livePanes ? !livePanes.has(paneId) : false
+    }
+
     for (const w of watchers) {
       out.checked++
       const rec = state.watchers.get(String(w.target))
@@ -996,22 +1078,31 @@ export async function pollOnce(ctx) {
         if (led.idle) book.clearIdle(key)
         if (led.gone) book.clearGone(key)
         // running 只是「还在跑」，不产生业务信息：只落本地账本，不入箱、不投递编排。
-        // 编排只需要收工（finished/settled）；gone 多为正常归档，同样不投递。
+        // 编排只需要收工（finished/settled）；进程退出另有 watch.exit 通道（见下面 gone 分支）。
         if (led.observedPhase !== "running") book.markTaskObserved(key, "running")
         rec.lastPhase = "running"
         rec.lastPollAt = nowIso()
         continue
       }
-      // 侧边栏里根本没有这条（已归档/已收起）：只记 gone，不读 status。
-      // status 切不过去，只会回「侧边栏里没有任务」，每轮刷一次日志、白拽一次窗口。
-      // 归档是正常收尾，不打扰编排：与 running 一样只落本地账本，不入箱、不投递。
+      // 侧边栏里根本没有这条（已归档/已收起）：不读 status——status 切不过去，只会回
+      // 「侧边栏里没有任务」，每轮刷一次日志、白拽一次窗口。
+      // 生命周期闭环（2026-12-17 用户令）：第一次见到退出（led.gone 还没记过）→ 推 watch.exit
+      // 入箱并摘监听行；之前已记过 gone 的（部署前遗留，或上一轮入箱失败留下的）→ 静默摘行
+      // 不补推事件（收工结论早已正常投过，补推只是噪音）。
       if (sidebar && !side) {
-        if (!led.gone) {
+        const freshExit = !led.gone
+        if (freshExit) {
           book.markTaskObserved(key, "gone")
           book.markGone(key)
         }
         rec.lastPhase = "gone"
         rec.lastPollAt = nowIso()
+        const exitOutcome = handleWatchExit(ctx, key, { reason: "session-gone", push: freshExit })
+        if (exitOutcome.ok && !exitOutcome.skipped) {
+          log(`watcher 退出 ${w.name || key}：watch.exit 已入箱（→ ${exitOutcome.owner}），监听已摘除`)
+        } else if (exitOutcome.ok && exitOutcome.skipped === "silent-clean") {
+          log(`watcher 存量 gone 静默清理 ${w.name || key}：监听已摘除（不补推事件）`)
+        }
         continue
       }
       // 又回到侧边栏里了：清 gone，这一轮重新判一次（中间可能又跑完过一轮）。
@@ -1021,6 +1112,15 @@ export async function pollOnce(ctx) {
       if (led.idle) {
         rec.lastPhase = "idle"
         rec.lastPollAt = nowIso()
+        // 空闲保管中的 watcher：TUI 进程已不在（外部退出/被杀）→ 同一退出处理。
+        // 服务自己杀的空闲 TUI 走 zcodedrv 回调即时处理；这里轮询兜底，顺带兜服务重启丢定时器的场景。
+        if (await tuiGone(key)) {
+          rec.lastPhase = "tui-gone"
+          const exitOutcome = handleWatchExit(ctx, key, { reason: "tui-exited" })
+          if (exitOutcome.ok && !exitOutcome.skipped) {
+            log(`watcher 退出 ${w.name || key}：TUI 进程已消失，watch.exit 已入箱（→ ${exitOutcome.owner}），监听已摘除`)
+          }
+        }
         continue
       }
       // 收工处理完（无论通知了还是没什么可通知）就落成 idle。

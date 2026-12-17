@@ -25,7 +25,7 @@ import os from "node:os"
 import path from "node:path"
 import { exec, expandHome, extractJson, sleep } from "./util.mjs"
 import { ZcTranscript, clampText } from "./zctranscript.mjs"
-import { HerdrCoreClient, HerdrCoreError } from "./herdrcore.mjs"
+import { HerdrCoreClient, HerdrCoreError, normalizeFeedEvent } from "./herdrcore.mjs"
 
 export class ZcodeError extends Error {
   constructor(message, extra = {}) {
@@ -407,6 +407,8 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   #coreFallbackAt = 0
   #agentCache = new Map() // pane_id → {status, seq, at}：herdr socket 事件推送维护的插件真值缓存
   #statusChangeCb = null
+  // pane 进程退出回调（watcher 生命周期闭环）：pane.closed 事件与服务主动空闲退进程都走这里。
+  #paneGoneCb = null
   #deadPanes = new Set() // feed 订阅时被 server 判「not found」的 pane：剪出订阅清单
 
   constructor({ bin = "", herdrBin = "", tuiBin = "", ledger, mode = "yolo", fallbackDir = "", socketPath = "", cleanEnv = false, idleExitSeconds = 120, routerIdleExitSeconds = 7200, log = () => {} } = {}) {
@@ -598,13 +600,16 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
         return false
       },
       onEvent: (e) => {
-        const paneId = String(e.pane_id ?? "")
+        const { type, paneId, status, seq } = normalizeFeedEvent(e)
         if (!paneId) return
-        if (e.type === "pane.closed") {
+        if (type === "pane.closed") {
           this.#agentCache.delete(paneId)
+          try {
+            this.#paneGoneCb?.(paneId, { reason: "pane-closed" })
+          } catch {}
           return
         }
-        const entry = { status: String(e.agent_status ?? ""), seq: Number(e.state_change_seq ?? 0), at: Date.now() }
+        const entry = { status, seq, at: Date.now() }
         this.#agentCache.set(paneId, entry)
         try {
           this.#statusChangeCb?.({ paneId, status: entry.status, seq: entry.seq })
@@ -644,6 +649,13 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   // 常驻服务启动时挂这个回调，事件 feed 就在此刻启动（幂等）。
   onAgentStatusChange(cb) {
     this.#statusChangeCb = cb
+    if (this.core && !this.core.feed) this.#startFeed()
+  }
+
+  // 注册 pane 进程退出回调（watcher 生命周期闭环）：pane.closed 事件推送与服务主动空闲退进程
+  // 都会调它，参数 (paneId, { reason })。回调里做 watch.exit 入箱与监听行摘除（service 侧）。
+  onPaneGone(cb) {
+    this.#paneGoneCb = typeof cb === "function" ? cb : null
     if (this.core && !this.core.feed) this.#startFeed()
   }
 
@@ -788,6 +800,10 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     cur.tuiExitedAt = Date.now()
     this.ledger.save()
     this.log(`zcode ${cur.name} 空闲 ${Math.round(this.#idleExitMsFor(cur) / 1000)}s：退 TUI 进程（pid ${pids.join(",")}；herdr 工作区与账本保留，会话仍可读）`)
+    // 服务主动退掉被监听的进程：与 pane 关闭走同一退出处理（service 侧推 watch.exit + 摘监听行）。
+    try {
+      this.#paneGoneCb?.(cur.paneId, { reason: "idle-exit" })
+    } catch {}
   }
 
   // herdr 当前注册着 agent 的 pane 集合（TUI 进程还在）；读取失败返回 null（未知，不当已退出）。

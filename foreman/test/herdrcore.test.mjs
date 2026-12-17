@@ -154,3 +154,17 @@ test("ensureEventFeed：断线自动重订阅，重连成功回调 onRecover，�
   client.close()
   void listen
 })
+
+// feed 帧归一（2026-12-17 探针实测）：包裹帧拆包 + 下划线拼写归一；顶层状态帧原样透传。
+test("normalizeFeedEvent：包裹帧 {event,data} 拆包并归一 pane_closed", async () => {
+  const { normalizeFeedEvent } = await import("../src/herdrcore.mjs")
+  const wrapped = normalizeFeedEvent({ event: "pane_closed", data: { pane_id: "w22Y:p2", type: "pane_closed", workspace_id: "w22Y" } })
+  assert.deepEqual(wrapped, { type: "pane.closed", paneId: "w22Y:p2", status: "", seq: 0 })
+
+  const status = normalizeFeedEvent({ type: "pane.agent_status_changed", pane_id: "w236:p1", agent_status: "working", state_change_seq: 42 })
+  assert.deepEqual(status, { type: "pane.agent.status.changed", paneId: "w236:p1", status: "working", seq: 42 })
+
+  const junk = normalizeFeedEvent({ hello: "world" })
+  assert.equal(junk.paneId, "")
+  assert.equal(normalizeFeedEvent(null).paneId, "")
+})

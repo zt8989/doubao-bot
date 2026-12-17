@@ -100,6 +100,82 @@ export function enqueueTaskUpdate(ctx, { watcher, phase, fingerprint = "", final
   return { ...outcome, ok: true, owner, text }
 }
 
+// ---- watcher 生命周期闭环（2026-12-17 用户令）----
+// 被监听进程退出（归档/pane 关闭/空闲退进程/TUI 外部退出）：
+// ① 推一条 watch.exit 入箱（投 notifyTo，解析不到回落 router）；② 自动摘掉监听行。
+// 入箱成功才允许摘行（至少一次）；摘行 + dedupe 永久键共同保证同一 watcher 只推一次。
+
+// 退出事件文案：定位行 + 退出原因与检测时间；退出本身就是信息，不带结论正文。
+export function watchExitText({ watcher = {}, owner = "", reason = "", at = new Date() } = {}) {
+  return [
+    "【Foreman · 会话进程退出】",
+    `任务：${watcher.name || watcher.target || "（未命名）"}${watcher.target ? `（${watcher.target}）` : ""}`,
+    `工单：${watcher.issueKey || "（未绑定）"}`,
+    `归属 Agent：${owner}`,
+    `退出：${reason || "unknown"}（检测于 ${at.toISOString()}）`,
+  ].join("\n")
+}
+
+// 退出事件入箱：owner 与收工回投同源（taskOwner：notifyTo → 编排 → router）。
+// dedupeMode forever：同一 target 的退出事件跨重启只推一次（paneId 每 pane 唯一，不会误伤新会话）。
+// 投递按 owner 合并分批（coalesceKey 带 owner，不同收件人绝不混批；task close 连环归档
+// 多个 agent 时合并成一条），事件本体即时入箱可见，送达走与 task.update 相同的滚动窗。
+export function enqueueWatchExit(ctx, { watcher, reason = "", detectedAt = new Date() } = {}) {
+  if (!ctx.inbox) return { ok: false, reason: "no-inbox" }
+  const book = ctx.book ?? ctx.bookFactory?.()
+  if (!book) return { ok: false, reason: "no-book" }
+  const target = String(watcher?.target ?? "").trim()
+  if (!target) return { ok: false, reason: "bad-target" }
+  const { owner, viaInspector: viaRouter } = taskOwner(book, watcher)
+  if (!owner) return { ok: false, reason: "no-owner" }
+  const at = detectedAt instanceof Date ? detectedAt : new Date(detectedAt)
+  const text = watchExitText({ watcher, owner, reason, at })
+  const outcome = ctx.inbox.enqueue({
+    kind: "watch.exit",
+    text,
+    payload: {
+      taskId: target,
+      taskName: String(watcher.name ?? target),
+      issueKey: String(watcher.issueKey ?? ""),
+      owner,
+      viaRouter,
+      notifyTo: String(watcher.notifyTo ?? ""),
+      reason: String(reason ?? ""),
+      detectedAt: at.toISOString(),
+    },
+    dedupeKey: `watch.exit:${target}`,
+    dedupeMode: "forever",
+    coalesceKey: `watch.exit:${owner}`,
+    coalesceMode: "append",
+    availableAt: new Date(Date.now() + Math.max(0, Number(ctx.cfg?.taskUpdateBatchMs ?? 60000))).toISOString(),
+  }, at)
+  // duplicate（永久去重命中）也算入箱成功：事件早已持久化，调用方可以放心摘行。
+  return { ...outcome, ok: true, owner, text }
+}
+
+// Worker 的 watch.exit handler：queue 给归属 Agent；归属会话不在侧边栏时兜底交路由。
+// 监听行在入箱成功时已摘除，这里不需要再推进任何监听账本。
+export async function deliverWatchExit(ctx, event) {
+  const p = event.payload ?? {}
+  const target = String(p.owner ?? "").trim()
+  if (!target) throw new Error("watch.exit 缺少归属 Agent")
+  if (target === String(p.taskId ?? "")) throw new Error("watch.exit 不能投递给被监听任务自己")
+  if (p.viaRouter) {
+    const delivered = await routeTaskUpdate(ctx, event)
+    return { ok: true, target: delivered.convId || target }
+  }
+  if (typeof ctx.session?.queue !== "function") throw new Error("会话适配器 queue 不可用")
+  try {
+    await ctx.session.queue(target, event.text)
+  } catch (error) {
+    if (!SESSION_GONE.test(String(error?.message ?? error))) throw error
+    const delivered = await routeTaskUpdate(ctx, event, { fallbackFrom: target })
+    ctx.log?.(`watch.exit 归属会话不在侧边栏，已兜底投递 router agent：${target}`)
+    return { ok: true, target: delivered.convId || target, fallback: true }
+  }
+  return { ok: true, target }
+}
+
 // ---- 收工有效性三修（2026-12-09 路由实证的三类可靠性缺口）----
 
 // A·假收工过滤（researcher-1030 案例）：会话刚 open、模型尚未作答（累计 0 token），

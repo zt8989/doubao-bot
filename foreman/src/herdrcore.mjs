@@ -42,6 +42,21 @@ const CONNECT_TIMEOUT_MS = 5000
 const RECONNECT_BASE_MS = 250
 const RECONNECT_MAX_MS = 8000
 
+// feed 帧归一（2026-12-17 探针实测两种帧形）：
+//   · 状态推送：顶层 {type:"pane.agent_status_changed",pane_id,agent_status,state_change_seq}
+//   · 其他事件：包裹帧 {event:"pane_closed",data:{pane_id,type:"pane_closed",workspace_id}}
+//     ——按旧解析 pane.closed 分支从未命中过（缓存清不掉、回调收不到）。
+// 统一拆包，type 的下划线拼写归一成点号（pane_closed → pane.closed）。
+export function normalizeFeedEvent(e) {
+  const raw = e && typeof e.event === "string" && e.data && typeof e.data === "object" ? e.data : e ?? {}
+  return {
+    type: String(raw.type ?? "").replace(/_/g, "."),
+    paneId: String(raw.pane_id ?? ""),
+    status: String(raw.agent_status ?? ""),
+    seq: Number(raw.state_change_seq ?? 0),
+  }
+}
+
 export class HerdrCoreClient {
   constructor({ socketPath = "", log = () => {} } = {}) {
     this.socketPathExplicit = String(socketPath ?? "").trim()

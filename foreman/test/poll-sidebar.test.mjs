@@ -5,10 +5,10 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { pollOnce } from "../src/service.mjs"
+import { pollOnce, watchTargetsForPane } from "../src/service.mjs"
 import { Book } from "../src/book.mjs"
 import { InboxStore, AgentWorker } from "../src/core/inbox.mjs"
-import { deliverTaskUpdate } from "../src/taskevents.mjs"
+import { deliverTaskUpdate, enqueueWatchExit, deliverWatchExit } from "../src/taskevents.mjs"
 
 function mkCtx({ runningMap, status, notify }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-poll-sidebar-"))
@@ -40,9 +40,14 @@ function mkCtx({ runningMap, status, notify }) {
       notify: async (target, text) => { calls.notified.push({ target, text }); return notify?.(target, text) },
     },
   }
-  const worker = new AgentWorker({ store: inbox, retryMs: 0, handlers: { "task.update": async (batch) => {
-    for (const event of batch) await deliverTaskUpdate(ctx, event)
-  } } })
+  const worker = new AgentWorker({ store: inbox, retryMs: 0, handlers: {
+    "task.update": async (batch) => {
+      for (const event of batch) await deliverTaskUpdate(ctx, event)
+    },
+    "watch.exit": async (batch) => {
+      for (const event of batch) await deliverWatchExit(ctx, event)
+    },
+  } })
   return { ctx, calls, dir, inbox, drain: () => worker.runOnce() }
 }
 
@@ -192,7 +197,7 @@ test("侧边栏又报 running：清掉 idle，收工后再判一轮并再通知"
   }
 })
 
-test("侧边栏里没有这条、但上次已通知过：不再读 status", async () => {
+test("侧边栏里没有这条、但上次已通知过：不读 status，推退出事件并摘监听", async () => {
   const { ctx, calls, dir, drain, inbox } = mkCtx({
     runningMap: async () => ({ "conv-b": { running: false, title: "别的会话" } }),
     status: async () => { throw new Error("不在侧边栏收工过的会话不该再读 status") },
@@ -201,14 +206,20 @@ test("侧边栏里没有这条、但上次已通知过：不再读 status", asyn
     new Book(ctx.cfg.stateFile).markNotified("conv-a", "fp123", { phase: "finished", chars: 500 })
     await pollOnce(ctx)
     assert.equal(calls.status, 0)
-    assert.equal(ctx.state.watchers.get("conv-a").lastPhase, "gone")
+    assert.equal(ctx.state.watchers.has("conv-a"), false, "监听行已摘除")
+    assert.equal(new Book(ctx.cfg.stateFile).watch.length, 0, "book.watch 里的监听行已摘除")
+    await drain()
+    assert.equal(calls.queued.length, 1, "watch.exit 已投给 notifyTo")
+    assert.equal(calls.queued[0].target, "boss")
+    assert.match(calls.queued[0].text, /会话进程退出/)
+    assert.match(calls.queued[0].text, /conv-a/)
   } finally {
     inbox.close?.()
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test("侧边栏里没有这条、也从没通知过：只记 gone，不读 status", async () => {
+test("侧边栏里没有这条、也从没通知过：推退出事件（进程没了就是要让编排知道），不读 status", async () => {
   const { ctx, calls, dir, drain, inbox } = mkCtx({
     runningMap: async () => ({ "conv-b": { running: false, title: "别的会话" } }),
     status: async () => { throw new Error("不在侧边栏的会话不该读 status") },
@@ -217,40 +228,150 @@ test("侧边栏里没有这条、也从没通知过：只记 gone，不读 statu
     await pollOnce(ctx)
     assert.equal(calls.status, 0)
     assert.equal(new Book(ctx.cfg.stateFile).notified["conv-a"].gone, true)
-    assert.equal(ctx.state.watchers.get("conv-a").lastPhase, "gone")
+    assert.equal(ctx.state.watchers.has("conv-a"), false, "监听行已摘除")
+    const exits = inbox.list({ status: "pending" }).filter((e) => e.kind === "watch.exit")
+    assert.equal(exits.length, 1, "恰好一条退出事件")
+    assert.equal(exits[0].payload.taskId, "conv-a")
+    assert.equal(exits[0].payload.owner, "boss", "notifyTo 同源收工回投")
   } finally {
     inbox.close?.()
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test("gone 多为正常归档：只落账本不投递，持续 gone 也不产生事件", async () => {
-  const { ctx, calls, dir, drain, inbox } = mkCtx({
+test("退出事件幂等：摘行后持续 gone 不再产生事件；同 target 重复入箱被永久去重挡下", async () => {
+  const { ctx, calls, dir, inbox } = mkCtx({
     runningMap: async () => ({ "conv-b": { running: false, title: "别的会话" } }),
     status: async () => { throw new Error("不在侧边栏的会话不该读 status") },
   })
   try {
     await pollOnce(ctx)
-    await drain()
-    assert.equal(calls.queued.length, 0, "gone 不投递编排")
-    assert.equal(inbox.list({ status: "pending" }).length, 0, "gone 不入箱")
-    const led = new Book(ctx.cfg.stateFile).notified["conv-a"]
-    assert.equal(led.gone, true)
-    assert.equal(led.observedPhase, "gone")
+    assert.equal(inbox.list({}).filter((e) => e.kind === "watch.exit").length, 1)
+    assert.equal(new Book(ctx.cfg.stateFile).watch.length, 0)
 
-    await pollOnce(ctx)
-    await drain()
-    assert.equal(calls.queued.length, 0, "持续 gone 也不投递")
-    assert.equal(new Book(ctx.cfg.stateFile).notified["conv-a"].gone, true)
+    const r2 = await pollOnce(ctx)
+    assert.equal(r2.checked, 0, "监听行已摘除，后续轮次不再检查它")
+    assert.equal(inbox.list({}).filter((e) => e.kind === "watch.exit").length, 1, "不重复推事件")
+
+    const again = enqueueWatchExit(ctx, { watcher: { target: "conv-a", name: "w", notifyTo: "boss" }, reason: "session-gone" })
+    assert.equal(again.status, "dropped", "forever 去重：同 target 的退出事件跨重启只推一次")
+    assert.equal(again.duplicateOf > 0, true)
   } finally {
     inbox.close?.()
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test("gone 之后又出现在侧边栏：清 gone 并重新判一轮", async () => {
-  let present = false
+test("存量 gone（部署前已标记）：静默摘行，不补推退出事件", async () => {
+  const { ctx, calls, dir, inbox } = mkCtx({
+    runningMap: async () => ({ "conv-b": { running: false, title: "别的会话" } }),
+    status: async () => { throw new Error("不在侧边栏的会话不该读 status") },
+  })
+  try {
+    new Book(ctx.cfg.stateFile).markGone("conv-a") // 部署前遗留的 gone 标记
+    await pollOnce(ctx)
+    assert.equal(ctx.state.watchers.has("conv-a"), false, "存量 gone 静默摘行")
+    assert.equal(new Book(ctx.cfg.stateFile).watch.length, 0)
+    assert.equal(inbox.list({}).filter((e) => e.kind === "watch.exit").length, 0, "不补推事件")
+  } finally {
+    inbox.close?.()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("退出事件入箱失败：保留监听行下一轮重试（先入箱后删行）", async () => {
+  const { ctx, calls, dir, inbox } = mkCtx({
+    runningMap: async () => ({ "conv-b": { running: false, title: "别的会话" } }),
+    status: async () => { throw new Error("不在侧边栏的会话不该读 status") },
+  })
+  try {
+    const orig = ctx.inbox.enqueue.bind(ctx.inbox)
+    let failed = false
+    ctx.inbox.enqueue = (...args) => {
+      if (args[0]?.kind === "watch.exit" && !failed) {
+        failed = true
+        throw new Error("db busy")
+      }
+      return orig(...args)
+    }
+    await pollOnce(ctx)
+    assert.equal(new Book(ctx.cfg.stateFile).watch.length, 1, "入箱失败不摘行")
+    assert.equal(ctx.state.watchers.has("conv-a"), true)
+    assert.equal(ctx.state.watchers.get("conv-a").lastPhase, "gone")
+
+    await pollOnce(ctx) // 上一轮已记 gone → 存量口径静默摘行，不再重试事件
+    assert.equal(new Book(ctx.cfg.stateFile).watch.length, 0, "下一轮静默摘行，监听列表收敛")
+  } finally {
+    inbox.close?.()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("空闲保管中的 watcher：TUI 进程已不在 → 推退出事件并摘行", async () => {
+  let live = new Set(["pane-a"])
   const { ctx, calls, dir, drain, inbox } = mkCtx({
+    runningMap: async () => ({ "conv-a": { running: false, title: "w" } }),
+    status: async () => ({ streaming: false, finished: true, chars: 500, head: "H", tail: "T", status: "ok" }),
+  })
+  try {
+    ctx.session.livePaneIds = async () => new Set(live)
+    ctx.session.driver = { ledger: { resolve: (t) => (t === "conv-a" ? { key: "conv-a", paneId: "pane-a" } : null) } }
+    new Book(ctx.cfg.stateFile).markIdle("conv-a")
+    await pollOnce(ctx)
+    assert.equal(ctx.state.watchers.get("conv-a").lastPhase, "idle", "TUI 还在：照旧空闲保管")
+
+    live = new Set() // TUI 进程没了（外部退出/被杀）
+    await pollOnce(ctx)
+    assert.equal(ctx.state.watchers.has("conv-a"), false, "退出处理已把监听从内存摘除")
+    assert.equal(new Book(ctx.cfg.stateFile).watch.length, 0, "监听行已摘除")
+    const exits = inbox.list({}).filter((e) => e.kind === "watch.exit")
+    assert.equal(exits.length, 1)
+    assert.equal(exits[0].payload.reason, "tui-exited")
+
+    await drain()
+    assert.equal(calls.queued.length, 1, "退出事件由 Worker 投给 notifyTo")
+  } finally {
+    inbox.close?.()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("watchTargetsForPane：paneId 换算回派单句柄（伪 id/convId/sessionId 别名全收）", () => {
+  const ledger = { data: { sessions: {
+    s1: { key: "zcode-w-1", convId: "zcode-w-1", sessionId: "sess_aa", paneId: "pane-9" },
+    s2: { key: "zcode-other", convId: "pane-8", sessionId: "", paneId: "pane-8" },
+  } } }
+  const got = [...watchTargetsForPane(ledger, "pane-9")]
+  assert.deepEqual(got.sort(), ["sess_aa", "zcode-w-1"])
+  assert.equal(watchTargetsForPane(ledger, "pane-404").size, 0)
+  assert.equal(watchTargetsForPane(ledger, "").size, 0)
+})
+
+test("deliverWatchExit：queue 给归属 Agent；缺归属/投给自己要拒绝", async () => {
+  const queued = []
+  const ctx = {
+    log: () => {},
+    session: {
+      queue: async (target, text) => { queued.push({ target, text }) },
+    },
+  }
+  await deliverWatchExit(ctx, {
+    text: "【Foreman · 会话进程退出】\n任务：w（conv-worker）",
+    payload: { taskId: "conv-worker", owner: "conv-orch", notifyTo: "" },
+  })
+  assert.equal(queued.length, 1)
+  assert.equal(queued[0].target, "conv-orch", "投给归属 Agent")
+
+  await assert.rejects(
+    () => deliverWatchExit(ctx, { text: "x", payload: { taskId: "conv-worker", owner: "conv-worker" } }),
+    /不能投递给被监听任务自己/,
+  )
+  await assert.rejects(() => deliverWatchExit(ctx, { text: "x", payload: { taskId: "t", owner: "" } }), /缺少归属 Agent/)
+})
+
+test("gone 即摘行：之后会话又出现在侧边栏也不复活监听（续说走 CLI 同步拿回复）", async () => {
+  let present = false
+  const { ctx, calls, dir, inbox } = mkCtx({
     runningMap: async () => (present ? { "conv-a": { running: false, title: "w" } } : { "conv-b": { running: false, title: "别的会话" } }),
     status: async () => ({ streaming: false, finished: true, chars: 700, head: "H", tail: "T", status: "ok" }),
   })
@@ -258,11 +379,11 @@ test("gone 之后又出现在侧边栏：清 gone 并重新判一轮", async () 
     await pollOnce(ctx)
     assert.equal(calls.status, 0)
     assert.equal(new Book(ctx.cfg.stateFile).notified["conv-a"].gone, true)
+    assert.equal(new Book(ctx.cfg.stateFile).watch.length, 0, "退出即摘行")
     present = true
     const r2 = await pollOnce(ctx)
-    assert.equal(calls.status, 1)
-    assert.equal(r2.notified, 0)
-    assert.ok(!new Book(ctx.cfg.stateFile).notified["conv-a"].gone)
+    assert.equal(r2.checked, 0, "监听已摘除，会话回来也不再被轮询")
+    assert.equal(calls.status, 0)
   } finally {
     inbox.close?.()
     fs.rmSync(dir, { recursive: true, force: true })
