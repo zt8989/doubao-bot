@@ -87,6 +87,28 @@ test("数据源：会话树挂子、增量转录、未知会话只读、非 zcod
   assert.deepEqual((await srcDws.transcript("R", 0)).rows, [])
 })
 
+test("数据源：processExited 判定——账本空闲退进程标记 / herdr pane 已无 agent 都算退出", async (t) => {
+  const { cfg, dws } = await fixture(t)
+  const entry = dws.ledger.data.sessions.r
+  entry.paneId = "p1"
+  entry.tuiExited = true
+  const s1 = await createChatStreamSource({ ctx: { cfg, session: dws }, log: () => {} }).sessions()
+  assert.equal(s1.nodes.find((n) => n.convId === "R").processExited, true, "账本 tuiExited=true → 已退出")
+
+  entry.tuiExited = false
+  const alive = { ledger: dws.ledger, livePaneIds: async () => new Set(["p1"]) }
+  const s2 = await createChatStreamSource({ ctx: { cfg, session: alive }, log: () => {} }).sessions()
+  assert.equal(s2.nodes.find((n) => n.convId === "R").processExited, false, "pane 还在 → 未退出")
+
+  const gone = { ledger: dws.ledger, livePaneIds: async () => new Set() }
+  const s3 = await createChatStreamSource({ ctx: { cfg, session: gone }, log: () => {} }).sessions()
+  assert.equal(s3.nodes.find((n) => n.convId === "R").processExited, true, "herdr 没这个 pane → 已退出")
+
+  const unknown = { ledger: dws.ledger, livePaneIds: async () => null }
+  const s4 = await createChatStreamSource({ ctx: { cfg, session: unknown }, log: () => {} }).sessions()
+  assert.equal(s4.nodes.find((n) => n.convId === "R").processExited, false, "herdr 读不到（null）不据此判退出")
+})
+
 test("数据源：兜底只做展示不回写账本；归档靠名字别名解析首轮失败的会话", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fm-cs-fill-"))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))

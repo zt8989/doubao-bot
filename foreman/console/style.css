@@ -1107,7 +1107,7 @@ main > fm-session-menu { display: none; }
 .operation.running { background: color-mix(in srgb, var(--accent) 4%, transparent); }
 .op-time { color: var(--dimmer); font-size: 12px; padding-top: 2px; }
 .operation .dot { margin-top: 6px; }
-.dot.done { background: var(--green, #22c55e); }
+.operation .dot.done { background: var(--green, #22c55e); }
 .op-main { min-width: 0; }
 .op-title { font-size: 13px; color: var(--text); font-weight: 600; }
 .op-detail { margin-top: 4px; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; white-space: pre-wrap; }

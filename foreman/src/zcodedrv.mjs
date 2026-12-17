@@ -775,6 +775,24 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     this.log(`zcode ${cur.name} 空闲 ${Math.round(this.idleExitMs / 1000)}s：退 TUI 进程（pid ${pids.join(",")}；herdr 工作区与账本保留，会话仍可读）`)
   }
 
+  // herdr 当前注册着 agent 的 pane 集合（TUI 进程还在）；读取失败返回 null（未知，不当已退出）。
+  async livePaneIds() {
+    if (this.core) {
+      try {
+        const agents = await this.core.agentList()
+        return new Set((agents ?? []).map((a) => String(a.pane_id ?? "")).filter(Boolean))
+      } catch (e) {
+        if (!(e instanceof HerdrCoreError && e.code === "herdr_core_unavailable")) return null
+      }
+    }
+    try {
+      const parsed = await this.#json(["agent", "list"], { timeout: 15000 })
+      return new Set((parsed?.result?.agents ?? []).map((a) => String(a.pane_id ?? "")).filter(Boolean))
+    } catch {
+      return null
+    }
+  }
+
   // pane 里的 TUI 进程 pid：herdr pane process-info 的 foreground_processes 里排除 shell 后的进程。
   async #tuiPids(paneId) {
     let parsed

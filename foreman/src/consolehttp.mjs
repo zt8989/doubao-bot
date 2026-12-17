@@ -377,33 +377,17 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
       }
 
       if (pathname === "/api/agent-sessions") {
-        // zcode 载体的会话账本只读视图：会话跑在 herdr 窗格里，这里给统一观察窗口。
-        // 账本是适配器写、这里只读——不经过服务状态，重启/换载体也不影响历史查看。
-        const carrier = String(ctx.cfg?.agent ?? "").trim().toLowerCase()
-        let ledgerFile = ""
-        const sessions = []
-        if (carrier === "zcode") {
-          try {
-            const { defaultLedgerPath } = await import("./zcodedrv.mjs")
-            ledgerFile = String(ctx.cfg?.zcode?.ledger ?? "").trim() || defaultLedgerPath(ctx.cfg)
-            const data = JSON.parse(fs.readFileSync(ledgerFile, "utf8"))
-            for (const s of Object.values(data.sessions ?? {})) {
-              sessions.push({
-                name: s.name,
-                convId: s.convId,
-                sessionId: s.sessionId || "",
-                status: s.status,
-                error: s.error || "",
-                replyTail: String(s.lastReply ?? "").slice(-800),
-                updatedAt: s.updatedAt ? new Date(s.updatedAt).toISOString() : "",
-              })
-            }
-            sessions.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")))
-          } catch (e) {
-            return sendJson(res, 200, { ok: true, carrier, ledgerFile, sessions, error: `账本读不回：${e.message}` })
-          }
+        // 会话账本只读视图（载体无关）：走适配器 sessions()，不写死具体载体。
+        const carrier = String(ctx.cfg?.agent ?? "").trim().toLowerCase() || "noop"
+        try {
+          const { makeSessionAdapter } = await import("./workflow/adapters/session.mjs")
+          const adapter = makeSessionAdapter(ctx.cfg)
+          const r = typeof adapter.sessions === "function" ? await adapter.sessions() : { source: "", sessions: [], note: "" }
+          const sessions = (r.sessions || []).map((s) => ({ ...s, replyTail: String(s.replyTail ?? "").slice(-800) }))
+          return sendJson(res, 200, { ok: true, carrier, ledgerFile: r.source ?? "", sessions, note: r.note || "" })
+        } catch (e) {
+          return sendJson(res, 200, { ok: true, carrier, ledgerFile: "", sessions: [], error: `账本读不回：${e.message}` })
         }
-        return sendJson(res, 200, { ok: true, carrier, ledgerFile, sessions })
       }
 
       if (pathname === "/api/agent") {

@@ -23,8 +23,16 @@ export function createChatStreamSource({ ctx, log = () => {} } = {}) {
   async function roots() {
     const roots = new Map()
     const ledger = ledgerOf()
-    const put = (sessionId, name, status, updatedAt = 0) => {
-      if (sessionId && !roots.has(sessionId)) roots.set(sessionId, { name: name || sessionId, status: status || "", updatedAt: updatedAt || 0 })
+    const put = (sessionId, name, status, updatedAt = 0, entry = null) => {
+      if (sessionId && !roots.has(sessionId)) {
+        roots.set(sessionId, {
+          name: name || sessionId,
+          status: status || "",
+          updatedAt: updatedAt || 0,
+          paneId: String(entry?.paneId ?? ""),
+          tuiExited: entry?.tuiExited === true,
+        })
+      }
     }
     // router 会话优先（conv 空 = 它），Book 记录的 convId 得先过账本别名解析。
     try {
@@ -32,7 +40,7 @@ export function createChatStreamSource({ ctx, log = () => {} } = {}) {
       const rec = book.data.router ?? book.data.inspector
       const entry = rec?.convId ? ledger?.resolve?.(rec.convId) : null
       if (entry) resolved.set(entry.key, entry.sessionId || "")
-      if (entry?.sessionId) put(entry.sessionId, entry.name, entry.status, entry.updatedAt)
+      if (entry?.sessionId) put(entry.sessionId, entry.name, entry.status, entry.updatedAt, entry)
     } catch {}
     // 其余账本会话（router 也在账本里，重复 put 无害——先到先得，router 名字优先）。
     const sessions = ledger?.data?.sessions ?? {}
@@ -46,7 +54,7 @@ export function createChatStreamSource({ ctx, log = () => {} } = {}) {
         // 兜底结果只做展示用，不回写账本：这个查询没有上界也不消歧（zcodedrv #latestSessionId
         // 的教训），会把同目录更新的会话认成自己的；归档等账本路径要靠稳定别名（名字）解析。
       }
-      put(sid, entry.name, entry.status, entry.updatedAt)
+      put(sid, entry.name, entry.status, entry.updatedAt, entry)
     }
     return roots
   }
@@ -73,7 +81,18 @@ export function createChatStreamSource({ ctx, log = () => {} } = {}) {
     } catch (e) {
       log(`chatstream streaming 标记查询失败：${e.message}`)
     }
+    // 进程是否已退出：账本空闲退进程标记 tuiExited，或 herdr 里该 pane 已没有注册 agent（TUI 退了）。
+    // herdr 读不到（null）时不据此判退出，只看账本标记。
+    let livePanes = null
+    try {
+      const adapter = ctx.session
+      if (typeof adapter?.livePaneIds === "function") livePanes = await adapter.livePaneIds()
+      else if (typeof adapter?.driver?.livePaneIds === "function") livePanes = await adapter.driver.livePaneIds()
+    } catch {}
     for (const n of nodes) {
+      const info = rootMap.get(n.convId)
+      const paneGone = Boolean(livePanes && info?.paneId && !livePanes.has(info.paneId))
+      n.processExited = Boolean(info?.tuiExited || paneGone)
       n.streaming = Boolean(streaming[n.convId])
       n.status = n.ledgerStatus === "error" ? "error" : n.streaming ? "running" : "done"
       n.updatedAt = n.timeUpdated ? new Date(n.timeUpdated).toISOString() : ""

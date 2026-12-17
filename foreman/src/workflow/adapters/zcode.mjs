@@ -68,6 +68,11 @@ export class ZcodeSessionAdapter {
     return this.driver.archive(target)
   }
 
+  // 进程存活视图：herdr 当前还挂着 agent 的 pane 集合（读不到给 null）。
+  livePaneIds() {
+    return this.driver.livePaneIds()
+  }
+
   // 会话账本（foreman sessions 用）：读驱动账本文件，附 zcode 载体的续说命令。
   sessions() {
     const ledgerFile = this.driver.ledger.file || ""

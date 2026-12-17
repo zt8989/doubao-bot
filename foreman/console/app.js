@@ -151,7 +151,8 @@ class FmSidebar extends LitElement {
     ]
     const sessions = this.agentSessions || []
     const conv = this.conv || ""
-    const statusDot = (s) => (s === "running" ? "on" : s === "error" ? "off" : "done")
+    // 会话点：绿点=运行中（进程还在）；进程已退出（完成/出错/空闲退进程后）一律灰点。
+    const statusDot = (s) => (s?.status === "running" && !s?.processExited ? "on" : "done")
     return html`
       <aside class=${"sidebar" + (this.collapsed ? " is-collapsed" : "")} aria-label="控制台导航">
         <div class="brand">
@@ -185,10 +186,10 @@ class FmSidebar extends LitElement {
             ${sessions.slice(0, 30).map((s) => html`
               <button
                 class=${"side-session" + (s.depth > 0 ? " is-child" : "") + (conv === s.convId ? " is-active" : "")}
-                title=${`${s.name} · ${s.status}${s.depth > 0 ? " · 子智能体（只读）" : ""}`}
+                title=${`${s.name} · ${s.processExited ? "已退出" : s.status}${s.depth > 0 ? " · 子智能体（只读）" : ""}`}
                 @click=${() => emit(this, "chat-target", { conv: s.convId })}
               >
-                <span class=${"dot " + statusDot(s.status)}></span>
+                <span class=${"dot " + statusDot(s)}></span>
                 <span class="side-session-name">${s.name}</span>
                 ${s.isRouter ? "" : html`<span
                   class="side-session-archive"
@@ -844,6 +845,7 @@ class FmAgentSessions extends LitElement {
   render() {
     const rows = this.sessions || []
     const statusLabel = { running: "进行中", done: "已完成", error: "出错" }
+    const labelOf = (s) => (s.processExited ? "已退出" : statusLabel[s.status] || s.status)
     return html`
       <section class="panel">
         <div class="panel-head">
@@ -863,7 +865,7 @@ class FmAgentSessions extends LitElement {
               <tbody>
                 ${rows.map((s) => html`
                   <tr>
-                    <td><span class=${"badge op-" + (s.status === "running" ? "running" : s.status === "error" ? "failed" : "success")}>${statusLabel[s.status] || s.status}</span></td>
+                    <td><span class=${"badge" + (s.processExited ? "" : " op-" + (s.status === "running" ? "running" : s.status === "error" ? "failed" : "success"))}>${labelOf(s)}</span></td>
                     <td>
                       <div class="op-title">${s.name}</div>
                       ${s.error ? html`<div class="op-detail">${s.error}</div>` : ""}
@@ -893,6 +895,7 @@ class FmSessionMenu extends LitElement {
   render() {
     const rows = this.sessions || []
     const statusLabel = { running: "进行中", done: "已完成", error: "出错" }
+    const labelOf = (s) => (s.processExited ? "已退出" : statusLabel[s.status] || s.status)
     return html`
       <section class="panel session-menu">
         <div class="menu-head">
@@ -909,10 +912,10 @@ class FmSessionMenu extends LitElement {
         </button>
         ${rows.slice(0, 50).map((s) => html`
           <button class=${"menu-item" + (s.depth > 0 ? " is-child" : "")} @click=${() => emit(this, "chat-target", { conv: s.convId })}>
-            <span class=${"menu-dot " + (s.status === "running" ? "on" : s.status === "error" ? "off" : "done")}></span>
+            <span class=${"menu-dot " + (s.status === "running" && !s.processExited ? "on" : "done")}></span>
             <span class="menu-main">
               <span class="menu-name">${s.name}</span>
-              <span class="menu-sub">${s.depth > 0 ? "子智能体 · 只读围观 · " : ""}${statusLabel[s.status] || s.status}${s.updatedAt ? ` · ${s.updatedAt.replace("T", " ").slice(5, 16)}` : ""}</span>
+              <span class="menu-sub">${s.depth > 0 ? "子智能体 · 只读围观 · " : ""}${labelOf(s)}${s.updatedAt ? ` · ${s.updatedAt.replace("T", " ").slice(5, 16)}` : ""}</span>
             </span>
             ${s.isRouter || s.depth > 0 ? "" : html`<span
               class="menu-archive"

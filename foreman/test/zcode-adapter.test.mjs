@@ -457,6 +457,19 @@ test("herdr stop：给 working 的 pane 发 escape 打断", async () => {
   }
 })
 
+test("livePaneIds：herdr agent list 里还注册着的 pane 集合", async () => {
+  const { adapter, cleanup } = makeHerdrAdapter({ workMs: 200 })
+  try {
+    await adapter.openExecution({ name: "活着的会话", prompt: "x" })
+    const entry = adapter.driver.resolve("活着的会话")
+    const live = await adapter.livePaneIds()
+    assert.equal(live.has(entry.paneId), true, "已注册 agent 的 pane 在存活集合里")
+    assert.equal(live.has("wNOPE:p1"), false, "没注册过的 pane 不在")
+  } finally {
+    cleanup()
+  }
+})
+
 test("herdr start（doctor 探活）：版本/server/runtime/插件四项全过", async () => {
   const { adapter, cleanup } = makeHerdrAdapter()
   try {
