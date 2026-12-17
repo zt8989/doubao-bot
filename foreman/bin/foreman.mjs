@@ -26,48 +26,6 @@ function warnDeprecated(rpcCmd) {
 import { safeRestartDecision, waitForSafeWindow, sessionsSnapshot } from "../src/restart.mjs"
 import { makeSessionAdapter } from "../src/workflow/adapters/session.mjs"
 
-const HELP = `foreman — 会话编排 + 常驻服务
-
-用法：
-  foreman serve [--daemon] [-c <配置>]
-  foreman stop [-c <配置>]
-  foreman ping [-c <配置>]
-  foreman status [-c <配置>]
-  foreman roles                         列出全部岗位：内置岗位 + ~/.foreman/agents/ 外置（<名称>.md 即岗位）
-  foreman doctor [-c <配置>] [--start]  体检：dws / herdr / 仓库基线 / 邮件通道
-  foreman watch add <会话id|标题> [--notify <会话id|标题>]
-  foreman watch list|rm|poll
-  foreman session open [--role <岗位名>]
-                    --repo <worktree绝对路径> | --cwd <普通目录绝对路径>
-                    (--prompt <文本> | --prompt-file <文件路径>)
-  foreman session history <会话名|sess_会话id> [--max-chars <字数>]
-  foreman session archive <会话名|convId>
-  foreman message <会话名|convId> --text <续说内容> [--mode steer|queue]
-  foreman orch show
-  foreman build run --cmd "<构建/测试命令>" [--cwd <目录>] [--wait-minutes <分钟>] [--session <会话名>]
-  foreman send --type mail|lark|feishu|wechat ...
-  foreman outbox list [--limit <N>] [--status <状态>] [--channel <通道>]
-  foreman outbox run
-  foreman inbox list [--limit <N>]
-  foreman worker run
-  foreman service restart [--safe] [--wait] [--timeout <分钟>]
-  foreman sessions
-  foreman help
-
-常驻服务：
-  serve       前台起服务；--daemon 后台起，父进程等握手成功后返回
-  ping/status 问服务状态
-  watch add   登记一条监听（target 是会话 id 或侧边栏标题）
-  watch list/rm/poll   看登记 / 删一条 / 立刻跑一轮（取证排障用）
-
-执行载体（配置 agent）：noop = 不开会话（默认）；dws = 豆包桌面端；
-zcode = ZCode CLI（真正有人干活，不依赖豆包；TUI 常驻 herdr 窗格，可围观/插手/批权限）。
-
-测试环境：
-  FOREMAN_CONFIG_DIR=<目录> foreman serve
-              从该目录读取 config.json；未显式配置的 state、SQLite、pid、日志、端口文件与记忆目录都隔离到该目录。
-              监听端口仍由 config.json 的 service.http.port 配置；显式 -c <配置> 优先于环境目录。
-`
 const out = (o) => {
   process.stdout.write(JSON.stringify(o, null, 2) + "\n")
 }
@@ -617,9 +575,9 @@ program
   .option("-c, --config <path>", "配置文件路径")
   .option("--no-service", "跳过自动握手与拉起（逃生口）")
 
-// 握手：除 serve / stop / legacy-help 外，所有子命令先确保服务在跑（--no-service 或 service.enabled=false 跳过）。
+// 握手：除 serve / stop 外，所有子命令先确保服务在跑（--no-service 或 service.enabled=false 跳过）。
 program.hook("preAction", async (thisCommand, actionCommand) => {
-  if (["serve", "stop", "legacy-help"].includes(actionCommand.name())) return
+  if (["serve", "stop"].includes(actionCommand.name())) return
   const opts = thisCommand.opts()
   const noService = opts.service === false
   const cfg = loadConfig(opts.config)
@@ -762,11 +720,6 @@ program
   .option("--start", "顺带探活执行载体")
   .description("体检：dws/herdr/仓库基线/邮件通道")
   .action((opts, cmd) => cmdDoctor([], { ...program.opts(), ...cmd.opts() }))
-
-program
-  .command("legacy-help")
-  .description("旧版完整说明（执行载体 / 主智能体来源 / 测试环境）")
-  .action(() => process.stdout.write(HELP))
 
 // 裸调用（无子命令）= 打 commander 帮助
 program.action(() => program.outputHelp())
