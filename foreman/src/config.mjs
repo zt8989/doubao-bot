@@ -34,7 +34,7 @@ export const DEFAULTS = {
   // mode 权限模式拼进 TUI 启动命令（默认 yolo，foreman 的会话要无人值守跑完，别停在权限确认）；
   // fallbackDir 会话没带 repo 时的兜底工作目录（无项目目录，绝不落 foreman 进程自己的 cwd）；
   // ledger 会话账本路径（留空放 stateFile 同目录的 zcode-sessions.json）。
-  zcode: { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", socketPath: "", idleExitSeconds: 120 },
+  zcode: { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", socketPath: "", idleExitSeconds: 120, routerIdleExitSeconds: 7200 },
   herdr: { bin: "herdr", enabled: true },
   pollSeconds: 20,
   timeoutMinutes: 90,
@@ -652,6 +652,13 @@ export function loadConfig(explicit, env = process.env) {
     throw new Error(`配置项 zcode.idleExitSeconds 只能是非负数字（秒，0=关），现在是：${zIdleRaw}`)
   }
   cfg.zcode.idleExitSeconds = zIdle
+  // Router 会话空闲退进程时限（默认 2 小时）：router 要随时接消息，别 2 分钟就退进程冷启动。
+  const zRouterIdleRaw = cfg.zcode?.routerIdleExitSeconds ?? 7200
+  const zRouterIdle = Number(zRouterIdleRaw)
+  if (!Number.isFinite(zRouterIdle) || zRouterIdle < 0) {
+    throw new Error(`配置项 zcode.routerIdleExitSeconds 只能是非负数字（秒，0=关），现在是：${zRouterIdleRaw}`)
+  }
+  cfg.zcode.routerIdleExitSeconds = zRouterIdle
 
   // 产品分组：每个产品 = 一套 repos + 自己的 promptFile / projectDir（留空回落顶层 deliver）。
   // cfg.repos 一律摊平成产品仓库的并集，后续捞单/PR 扫描不用区分来源。

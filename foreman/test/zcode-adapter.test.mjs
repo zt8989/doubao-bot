@@ -23,7 +23,7 @@ function tmpConfig(obj) {
 }
 
 // herdr 载体的适配器：假 herdr CLI + 假 runtime，状态隔离到临时目录。
-function makeHerdrAdapter({ logs, workMs, block, goneMs, bg, busyScreen, birthScreen, zcodeMode, fallbackDir, idleExitSeconds } = {}) {
+function makeHerdrAdapter({ logs, workMs, block, goneMs, bg, busyScreen, birthScreen, zcodeMode, fallbackDir, idleExitSeconds, routerIdleExitSeconds } = {}) {
   const dir = tmpDir()
   const got = logs ?? []
   const stateFile = path.join(dir, "herdr-fake-state.json")
@@ -55,7 +55,7 @@ function makeHerdrAdapter({ logs, workMs, block, goneMs, bg, busyScreen, birthSc
     cfg: {
       stateFile: path.join(dir, "state.json"),
       agent: "zcode",
-      zcode: { bin: `node ${RUNTIME_FAKE}`, ledger: path.join(dir, "zcode-sessions.json"), fallbackDir: fallbackDir ?? path.join(dir, "no-project"), ...(zcodeMode !== undefined ? { mode: zcodeMode } : {}), ...(idleExitSeconds !== undefined ? { idleExitSeconds } : {}) },
+      zcode: { bin: `node ${RUNTIME_FAKE}`, ledger: path.join(dir, "zcode-sessions.json"), fallbackDir: fallbackDir ?? path.join(dir, "no-project"), ...(zcodeMode !== undefined ? { mode: zcodeMode } : {}), ...(idleExitSeconds !== undefined ? { idleExitSeconds } : {}), ...(routerIdleExitSeconds !== undefined ? { routerIdleExitSeconds } : {}) },
       herdr: { bin: `node ${HERDR_FAKE}`, enabled: true },
     },
     log: (m) => got.push(m),
@@ -542,10 +542,13 @@ test("配置：agent 只认 noop/dws/zcode，默认 noop，写错兜底 noop；z
   assert.equal(loadConfig(tmpConfig({ agent: "noop" })).agent, "noop")
   assert.equal(loadConfig(tmpConfig({ agent: "豆包" })).agent, "noop")
   const cfg = loadConfig(tmpConfig({ agent: "zcode" }))
-  assert.deepEqual(cfg.zcode, { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", socketPath: "", cleanEnv: false, idleExitSeconds: 120 })
+  assert.deepEqual(cfg.zcode, { bin: "", ledger: "", tuiBin: "", mode: "yolo", fallbackDir: "", socketPath: "", cleanEnv: false, idleExitSeconds: 120, routerIdleExitSeconds: 7200 })
   assert.equal(loadConfig(tmpConfig({ agent: "zcode", zcode: { idleExitSeconds: 0 } })).zcode.idleExitSeconds, 0, "0 = 关")
   assert.equal(loadConfig(tmpConfig({ agent: "zcode", zcode: { idleExitSeconds: "30" } })).zcode.idleExitSeconds, 30, "数字字符串归一")
   assert.throws(() => loadConfig(tmpConfig({ agent: "zcode", zcode: { idleExitSeconds: -1 } })), /idleExitSeconds/)
+  assert.equal(loadConfig(tmpConfig({ agent: "zcode", zcode: { routerIdleExitSeconds: 7200 } })).zcode.routerIdleExitSeconds, 7200)
+  assert.equal(loadConfig(tmpConfig({ agent: "zcode" })).zcode.routerIdleExitSeconds, 7200, "router 空闲退进程默认 2 小时")
+  assert.throws(() => loadConfig(tmpConfig({ agent: "zcode", zcode: { routerIdleExitSeconds: -5 } })), /routerIdleExitSeconds/)
 })
 
 // ---- 活性上报（工单 #12）：exec 命令运行期间不再误报 idle ----
@@ -663,6 +666,32 @@ test("空闲退进程：收工满 idleExitSeconds 退 TUI 进程，账本与 her
     assert.equal(again.tuiExited, false)
     assert.match(again.lastReply, /reply\(第二轮\)/)
     assert.ok(logs.some((m) => /重新拉起 TUI 进程/.test(m)))
+  } finally {
+    cleanup()
+    delete process.env.HERDR_FAKE_TUI_PROC
+  }
+})
+
+test("空闲退进程：router 会话用 routerIdleExitSeconds（默认 2 小时），普通会话仍按 idleExitSeconds", async () => {
+  process.env.HERDR_FAKE_TUI_PROC = "1"
+  const { adapter, dir, logs, cleanup } = makeHerdrAdapter({ workMs: 150, idleExitSeconds: 0.3, routerIdleExitSeconds: 1.6 })
+  try {
+    // 普通会话：0.3s 后退进程
+    await adapter.openExecution({ name: "普通会话", prompt: "第一轮" })
+    const normal = adapter.driver.resolve("普通会话")
+    const stateOf = () => JSON.parse(fs.readFileSync(path.join(dir, "herdr-fake-state.json"), "utf8")).panes
+    const pidNormal = stateOf()[normal.paneId].tuiPid
+    assert.equal(await waitPidGone(pidNormal, { timeoutMs: 4000 }), true, "普通会话按 0.3s 退进程")
+
+    // router 会话：1.6s 内不退，到点才退（默认真机是 2 小时）
+    await adapter.openExecution({ name: "foreman-router-20261217-000000Z", prompt: "巡检" })
+    const router = adapter.driver.resolve("foreman-router-20261217-000000Z")
+    const pidRouter = stateOf()[router.paneId].tuiPid
+    assert.ok(pidRouter > 0)
+    await new Promise((r) => setTimeout(r, 900))
+    assert.equal(pidAlive(pidRouter), true, "router 会话 0.3s 时不许退（用 routerIdleExitSeconds）")
+    assert.equal(await waitPidGone(pidRouter, { timeoutMs: 4000 }), true, "到 routerIdleExitSeconds 才退")
+    assert.ok(logs.some((m) => /空闲 2s：退 TUI 进程/.test(m)) || logs.some((m) => /退 TUI 进程/.test(m)))
   } finally {
     cleanup()
     delete process.env.HERDR_FAKE_TUI_PROC

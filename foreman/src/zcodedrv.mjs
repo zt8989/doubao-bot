@@ -409,7 +409,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   #statusChangeCb = null
   #deadPanes = new Set() // feed 订阅时被 server 判「not found」的 pane：剪出订阅清单
 
-  constructor({ bin = "", herdrBin = "", tuiBin = "", ledger, mode = "yolo", fallbackDir = "", socketPath = "", cleanEnv = false, idleExitSeconds = 120, log = () => {} } = {}) {
+  constructor({ bin = "", herdrBin = "", tuiBin = "", ledger, mode = "yolo", fallbackDir = "", socketPath = "", cleanEnv = false, idleExitSeconds = 120, routerIdleExitSeconds = 7200, log = () => {} } = {}) {
     super({ ledger, log })
     this.herdr = resolveHerdrCommand(herdrBin)
     this.zcode = resolveZcodeCommand(bin)
@@ -442,6 +442,9 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     // 后续消息来了在原 pane 里 --resume <sessionId> 重新拉起 TUI。0 = 关（永远不退）。
     const idleNum = Number(idleExitSeconds)
     this.idleExitMs = Number.isFinite(idleNum) && idleNum >= 0 ? Math.round(idleNum * 1000) : 120000
+    // Router 会话另算：要随时接消息，空闲退进程时限默认 2 小时（zcode.routerIdleExitSeconds）。
+    const routerIdleNum = Number(routerIdleExitSeconds)
+    this.routerIdleExitMs = Number.isFinite(routerIdleNum) && routerIdleNum >= 0 ? Math.round(routerIdleNum * 1000) : 7200000
     this.relaunching = new Map() // key → Promise：并发续说只重新拉起一次 TUI
   }
 
@@ -748,13 +751,20 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
   // 只 SIGTERM pane 里的 TUI 进程，herdr workspace/pane、账本条目、zcode 会话库都不动——
   // session 仍可读（session history/info 照旧），后续 steer/notify/send 来了在原 pane 里
   // --resume <sessionId> 重新拉起 TUI 续说。
+  // 某会话的空闲退进程时限：router 会话用 routerIdleExitMs（默认 2 小时），其余用 idleExitMs（默认 120s）。
+  #idleExitMsFor(entry) {
+    const name = String(entry?.name ?? "")
+    return /^foreman-router-/.test(name) ? this.routerIdleExitMs : this.idleExitMs
+  }
+
   scheduleIdleExit(entry) {
-    if (!this.idleExitMs || !entry?.key || !entry?.paneId) return
+    const idleMs = this.#idleExitMsFor(entry)
+    if (!idleMs || !entry?.key || !entry?.paneId) return
     this.cancelIdleExit(entry.key)
     const t = setTimeout(() => {
       this.idleExitTimers.delete(entry.key)
       this.#exitIdleTui(entry).catch((e) => this.log(`zcode ${entry.name} 空闲退进程失败：${e.message}`))
-    }, this.idleExitMs)
+    }, idleMs)
     t.unref?.() // 别让空闲定时器拖住进程退出
     this.idleExitTimers.set(entry.key, t)
   }
@@ -777,7 +787,7 @@ export class ZcodeHerdrDriver extends ZcodeDriverBase {
     cur.tuiExited = true
     cur.tuiExitedAt = Date.now()
     this.ledger.save()
-    this.log(`zcode ${cur.name} 空闲 ${Math.round(this.idleExitMs / 1000)}s：退 TUI 进程（pid ${pids.join(",")}；herdr 工作区与账本保留，会话仍可读）`)
+    this.log(`zcode ${cur.name} 空闲 ${Math.round(this.#idleExitMsFor(cur) / 1000)}s：退 TUI 进程（pid ${pids.join(",")}；herdr 工作区与账本保留，会话仍可读）`)
   }
 
   // herdr 当前注册着 agent 的 pane 集合（TUI 进程还在）；读取失败返回 null（未知，不当已退出）。
