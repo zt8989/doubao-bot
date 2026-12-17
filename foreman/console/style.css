@@ -910,7 +910,8 @@ body.is-resizing-sidebar .sidebar * { cursor: col-resize !important; user-select
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.side-sessions-clean:hover { opacity: 1; color: var(--red, #ef4444); background: var(--panel-2); }
+.side-sessions-clean:hover:not(:disabled) { opacity: 1; color: var(--red, #ef4444); background: var(--panel-2); }
+.side-sessions-clean:disabled { opacity: 0.3; cursor: default; }
 .side-sessions-clean:active { transform: translateY(0.5px); }
 .menu-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .side-session {

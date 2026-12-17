@@ -180,6 +180,8 @@ class FmSidebar extends LitElement {
     const conv = this.conv || ""
     // 会话点：绿点=运行中（进程还在）；进程已退出（完成/出错/空闲退进程后）一律灰点。
     const statusDot = (s) => (s?.status === "running" && !s?.processExited ? "on" : "done")
+    // 可清理的灰色会话数（根账本会话、非 Router 当前会话）：0 时禁用 🗑️，免得点了没反应。
+    const cleanable = sessions.filter((s) => s && s.depth === 0 && s.inLedger !== false && !s.isRouter && !(s.status === "running" && !s.processExited)).length
     return html`
       <aside
         class=${"sidebar" + (this.collapsed ? " is-collapsed" : "") + (this.resizing ? " is-resizing" : "")}
@@ -210,7 +212,8 @@ class FmSidebar extends LitElement {
               <button
                 class="side-sessions-clean"
                 type="button"
-                title="清理所有灰色会话（已完成 / 出错 / 进程已退出）"
+                ?disabled=${cleanable === 0}
+                title=${cleanable ? `清理所有灰色会话（${cleanable} 条）` : "没有可清理的灰色会话（Router 当前会话不归档，轮换请用 /clear）"}
                 aria-label="清理所有灰色会话"
                 @click=${(e) => { e.stopPropagation(); emit(this, "sessions-clean") }}
               ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M6.5 7l.8 11.2A1.8 1.8 0 0 0 9.1 20h5.8a1.8 1.8 0 0 0 1.8-1.8L17.5 7M10 11v5.5M14 11v5.5"/></svg></button>
@@ -945,6 +948,7 @@ class FmSessionMenu extends LitElement {
     const rows = this.sessions || []
     const statusLabel = { running: "进行中", done: "已完成", error: "出错" }
     const labelOf = (s) => (s.processExited ? "已退出" : statusLabel[s.status] || s.status)
+    const cleanable = rows.filter((s) => s && s.depth === 0 && s.inLedger !== false && !s.isRouter && !(s.status === "running" && !s.processExited)).length
     return html`
       <section class="panel session-menu">
         <div class="menu-head">
@@ -953,7 +957,8 @@ class FmSessionMenu extends LitElement {
             <button
               class="side-sessions-clean"
               type="button"
-              title="清理所有灰色会话（已完成 / 出错 / 进程已退出）"
+              ?disabled=${cleanable === 0}
+              title=${cleanable ? `清理所有灰色会话（${cleanable} 条）` : "没有可清理的灰色会话（Router 当前会话不归档，轮换请用 /clear）"}
               aria-label="清理所有灰色会话"
               @click=${(e) => { e.stopPropagation(); emit(this, "sessions-clean") }}
             ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M6.5 7l.8 11.2A1.8 1.8 0 0 0 9.1 20h5.8a1.8 1.8 0 0 0 1.8-1.8L17.5 7M10 11v5.5M14 11v5.5"/></svg></button>
