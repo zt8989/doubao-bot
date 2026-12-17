@@ -24,15 +24,23 @@ export function createChatStreamSource({ ctx, log = () => {} } = {}) {
     const roots = new Map()
     const ledger = ledgerOf()
     const put = (sessionId, name, status, updatedAt = 0, entry = null) => {
-      if (sessionId && !roots.has(sessionId)) {
-        roots.set(sessionId, {
-          name: name || sessionId,
-          status: status || "",
-          updatedAt: updatedAt || 0,
-          paneId: String(entry?.paneId ?? ""),
-          tuiExited: entry?.tuiExited === true,
-        })
+      if (!sessionId) return
+      const key = entry?.key ? String(entry.key) : ""
+      if (roots.has(sessionId)) {
+        // 多条账本条目（多为缺 sessionId 走目录+时间窗兜底）可能落到同一条 zcode 会话上：
+        // 展示合成一个根节点，但把全部账本 key 记下来——一键清理要把这些条目一起归档，否则清完一条又冒一条。
+        const info = roots.get(sessionId)
+        if (key && !info.ledgerKeys.includes(key)) info.ledgerKeys.push(key)
+        return
       }
+      roots.set(sessionId, {
+        name: name || sessionId,
+        status: status || "",
+        updatedAt: updatedAt || 0,
+        paneId: String(entry?.paneId ?? ""),
+        tuiExited: entry?.tuiExited === true,
+        ledgerKeys: key ? [key] : [],
+      })
     }
     // router 会话优先（conv 空 = 它），Book 记录的 convId 得先过账本别名解析。
     try {
@@ -98,6 +106,7 @@ export function createChatStreamSource({ ctx, log = () => {} } = {}) {
       n.updatedAt = n.timeUpdated ? new Date(n.timeUpdated).toISOString() : ""
       n.readOnly = !n.inLedger
       n.isRouter = n.convId === routerConv
+      n.ledgerKeys = [...(info?.ledgerKeys ?? [])]
       delete n.timeUpdated
     }
     return { ok: true, carrier: c, nodes }

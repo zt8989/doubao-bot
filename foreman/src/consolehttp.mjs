@@ -330,12 +330,18 @@ export function startConsoleHttp({ store, ctx, dir, host, port, token = "", log 
         const archived = []
         const failed = []
         for (const n of targets) {
-          try {
-            const r = await onRpc({ id: "http-chat-clean", cmd: "chat archive", target: n.convId, name: n.name })
-            if (r?.ok === false) failed.push({ name: n.name, error: String(r.message || r.error || "archive_failed") })
-            else archived.push(n.name)
-          } catch (e) {
-            failed.push({ name: n.name, error: String(e?.message ?? e).slice(0, 200) })
+          // 同一条 zcode 会话可能挂多条账本条目（缺 sessionId 的条目靠目录+时间窗兜底落到同一会话）；
+          // 逐个 key 归档，一次清干净，避免清完一条下一个又冒出来。无 key 时回落 convId+名字。
+          const keys = Array.isArray(n.ledgerKeys) && n.ledgerKeys.length ? n.ledgerKeys : []
+          const jobs = keys.length ? keys.map((key) => ({ target: key, name: "" })) : [{ target: n.convId, name: n.name }]
+          for (const job of jobs) {
+            try {
+              const r = await onRpc({ id: "http-chat-clean", cmd: "chat archive", target: job.target, name: job.name })
+              if (r?.ok === false) failed.push({ name: n.name, error: String(r.message || r.error || "archive_failed") })
+              else archived.push(n.name)
+            } catch (e) {
+              failed.push({ name: n.name, error: String(e?.message ?? e).slice(0, 200) })
+            }
           }
         }
         return sendJson(res, 200, { ok: true, total: targets.length, cleaned: archived.length, archived, failed, skipped })

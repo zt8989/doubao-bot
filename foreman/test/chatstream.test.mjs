@@ -117,6 +117,9 @@ test("HTTP：/api/chat/clean-exited 只清理灰色账本会话，运行中与 R
   await execShell(`sqlite3 '${db}' < '${sqlFile}'`, { timeout: 30000 })
   dws.ledger.data.sessions.r.status = "error"
   dws.ledger.data.sessions.e2 = { key: "e2", name: "灰会话", sessionId: "S2", convId: "S2", cwd: "/repo2", status: "done", updatedAt: now }
+  // 同一 zcode 会话上再挂一条账本条目（模拟缺 sessionId 靠时间窗兜底落到同一会话的旧条目）：
+  // 一键清理要把两条一起归档，不能清完一条下一个又冒出来。
+  dws.ledger.data.sessions.e3 = { key: "e3", name: "灰会话-旧条目", sessionId: "S2", convId: "S2b", cwd: "/repo2", status: "done", updatedAt: now - 1000 }
   dws.ledger.resolve = (t2) => Object.values(dws.ledger.data.sessions).find((e) => e.key === t2 || e.sessionId === t2 || e.convId === t2 || e.name === t2) || null
   const archived = []
   dws.archive = async (key) => {
@@ -143,9 +146,9 @@ test("HTTP：/api/chat/clean-exited 只清理灰色账本会话，运行中与 R
   const body = await res.json()
   assert.equal(res.status, 200)
   assert.equal(body.ok, true)
-  assert.deepEqual(archived, ["e2"], "只归档灰色普通会话，Router 当前会话不归档")
-  assert.equal(body.cleaned, 1)
-  assert.deepEqual(body.archived, ["灰会话"])
+  assert.deepEqual(archived.sort(), ["e2", "e3"], "同一会话挂的多条账本条目一起归档；Router 当前会话不归档")
+  assert.equal(body.cleaned, 2)
+  assert.ok(body.archived.every((x) => x === "灰会话"))
   assert.ok(body.skipped.some((s) => s.reason === "router"), "Router 当前会话列为跳过")
 })
 
