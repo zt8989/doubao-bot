@@ -40,7 +40,7 @@ export async function inspectionSnapshot() {
   return [
     "本轮先执行 `foreman sessions`，只使用这次会话账本的实时结果，不沿用此前轮次的数据或清单。",
     "分别统计：在跑会话 N=账本里状态 running 的会话（router 自身不算编码执行），unknown 不得猜测。",
-    "状态处理由你决策，不机械重派；需要归档/收尾时按会话名或 convId 调 foreman session archive。",
+    "状态处理由你决策，不机械重派；不要自动归档已收工的会话（空闲退进程由服务处理，herdr workspace 保留）；只有用户明确要求归档时才调 foreman session archive。",
     "汇报仅写：真实运行 N 个及页面/会话名、本轮状态变化/实际动作、异常；无变化用一句话，不复述历史清单和规则。",
   ].join("\n")
 }

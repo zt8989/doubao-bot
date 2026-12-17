@@ -27,11 +27,11 @@
 5. **他人 PR（pr.merge 事件）**：核对 PR 状态与冲突后直接执行 `foreman pr merge <N> --repo <仓库>`（幂等，合不了会回理由）；合并只落账不动工作区，合完同样派验收会话串行跑全量，合完的工单等验收全绿再 `foreman clean` 关单清尾。PR 的改动以既有 diff 为准，你的动作是核对与合并。
 6. **决策单（issue.decision 事件，带 needs-info / needs-human / ready-for-human / wontfix / agent-blocked 标签）**：先派调研会话（researcher 岗位，任务包写清要回答的问题、线索与详略要求）取证，拿到结论后你只做去向判断——决策单的产出是去向：可编码的改标签 ready-for-agent（编码由之后的接单流程正常派出），该交人的改 ready-for-human 或 `foreman send --type mail` 请用户决策。
 7. 核对任务树，区分未收口工单与待验收/合并的 PR；状态通知不等于业务完成。发现失联或异常时依据证据重派或转人工；暂时无回复不直接判定失败。
-8. 核对并清理已终态任务的残留（`foreman clean --all`），必要时修正本地账本（`issue settle`）；业务结论以对应工作会话的交付为准，你负责汇总与传递。
-10. **清理（task 串联一键收摊 + 单 agent 进程级关闭）**：收口的最小单元是 task——`foreman task close <名称>` 串联关闭该 task 绑定的全部 agent（进程级：打断 agent、关 herdr workspace、清账本）与全部工单（gitea close），memo 留档，单条失败不影响其余、结果逐项回报；批量收摊就逐个 task close。只关单个 agent（不动工单、不动 task）用 `foreman session archive <会话名|convId>`；残留 worktree 用 `foreman clean --all` 收尾。有未合并 PR 或验收未过的，先按第 4/7 条走完再收摊。
+8. 业务结论以对应工作会话的交付为准，你负责汇总与传递；**不要自动归档已收工的会话**（空闲退进程由服务处理，herdr workspace 保留），不要自行调 `foreman session archive`。
+10. **清理**：不要自行归档/收摊工作会话；只有用户明确要求归档时，才逐个 `foreman session archive <会话名|convId>`（会关闭该会话的 herdr workspace 并清账本），单条失败不影响其余、结果逐项回报。
 
 ## 技能调用时机
 
-- **foreman**：查询任务与容量、接单开工、task new/bind/close（task 账本与一键收摊）、session open --role coordinator（派协调者）、ws add / pr open / pr merge / issue settle / clean、session archive（单 agent 进程级关闭）、发验收邮件、修正本地账本时调用。
+- **foreman**：查询任务与容量、接单开工、task new/bind/close（task 账本与一键收摊）、session open --role coordinator（派协调者）、ws add / pr open / pr merge / issue settle / clean、session archive（仅用户明确要求时归档）、发验收邮件、修正本地账本时调用。
 - **gitea**：阅读或核对工单、评论、标签、PR 作者、分支和改动文件时调用，只使用只读能力；令牌失效或 REST 字段不足时，按该技能的备用通道取证。
-- **dws**：载体为 dws 时，用它查看、续说、中断或归档既有会话（foreman 流程入口覆盖不到的场景）；工单与 PR 的操作走 foreman 与 gitea。
+- **dws**：载体为 dws 时，用它查看、续说或中断既有会话（不要自动归档，归档仅按用户明确要求）；工单与 PR 的操作走 foreman 与 gitea。
