@@ -745,8 +745,9 @@ build
   .description("拿目录锁才开跑，退出自动释放；持锁者死掉由等锁者接管")
   .action((opts, cmd) => cmdBuild(["run"], { ...program.opts(), ...cmd.opts() }))
 
-program
-  .command("inbox list")
+const inboxCmd = program.command("inbox").description("Inbox 队列")
+inboxCmd
+  .command("list")
   .option("--limit <N>", "条数（默认 100）", Number)
   .description("看事件、Schedule 与 pending/done/dropped 计数")
   .action((opts, cmd) => cmdInbox(["list"], { ...program.opts(), ...cmd.opts() }))
@@ -759,10 +760,12 @@ const outbox = program.command("outbox").description("Outbox 队列（Dispatcher
 outbox.command("list").option("--limit <N>", "条数", Number).option("--status <状态>", "状态过滤").option("--channel <通道>", "通道过滤").description("看队列").action((opts, cmd) => cmdOutbox(["list"], { ...program.opts(), ...cmd.opts() }))
 outbox.command("run").description("手动让 Dispatcher 消费一轮（排障用）").action((opts, cmd) => cmdOutbox(["run"], { ...program.opts(), ...cmd.opts() }))
 
-program.command("worker run").description("手动让 Worker 消费一轮（排障用）").action((_o, cmd) => cmdWorker(["run"], { ...program.opts(), ...cmd.opts() }))
+const workerCmd = program.command("worker").description("Worker 队列消费")
+workerCmd.command("run").description("手动让 Worker 消费一轮（排障用）").action((opts, cmd) => cmdWorker(["run"], { ...program.opts(), ...cmd.opts() }))
 
-program
-  .command("service restart")
+const serviceCmd = program.command("service").description("常驻服务")
+serviceCmd
+  .command("restart")
   .option("--safe", "无在跑会话才重启（有就拒绝并列出会话名）")
   .option("--wait", "等安全窗口自动重启")
   .option("--timeout <分钟>", "等安全窗口的时长（默认 120 分钟）", Number)
