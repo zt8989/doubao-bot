@@ -201,24 +201,42 @@ function publishSkills() {
   return true
 }
 
-// 发布 opencli 适配器：拷源码到 dist/adapters/gitea，再把 ~/.opencli/clis/gitea 逐文件挂过去。
-// 适配器是 REST 版，import 的是 dist/gitea/src/api.mjs（所以发布 adapters 会先发 gitea）。
+// 发布 opencli 适配器：把 adapters/<site>/*.js 拷到 dist/adapters/<site>，
+// 再把 ~/.opencli/clis/<site> 逐文件挂过去（站点：gitea、teleagent）。
+// gitea 适配器 import 的是 dist/gitea/src/api.mjs（所以发布 adapters 会先发 gitea）。
 function publishAdapters() {
   if (!skipIfDirty("adapters")) return false
-  const src = path.join(REPO, "adapters", "gitea")
-  const dst = path.join(DIST, "adapters", "gitea")
-  if (!fs.existsSync(src)) {
-    console.error(`找不到适配器源码：${src}`)
+  const root = path.join(REPO, "adapters")
+  if (!fs.existsSync(root)) {
+    console.error(`找不到适配器源码目录：${root}`)
     return false
   }
-  rmRf(dst)
-  fs.mkdirSync(dst, { recursive: true })
-  for (const f of fs.readdirSync(src)) {
-    if (f.endsWith(".js")) fs.copyFileSync(path.join(src, f), path.join(dst, f))
+  const sites = fs
+    .readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+  if (!sites.length) {
+    console.error(`适配器源码目录是空的：${root}`)
+    return false
   }
-  writePublished(dst, src)
+  const publishedSites = []
+  for (const site of sites) {
+    const src = path.join(root, site)
+    const dst = path.join(DIST, "adapters", site)
+    rmRf(dst)
+    fs.mkdirSync(dst, { recursive: true })
+    for (const f of fs.readdirSync(src)) {
+      if (f.endsWith(".js")) fs.copyFileSync(path.join(src, f), path.join(dst, f))
+    }
+    writePublished(dst, src)
+    publishedSites.push(site)
+  }
   linkAdapters()
-  console.log(`已发布 adapters：${dst} → ${path.join(os.homedir(), ".opencli", "clis", "gitea")}`)
+  for (const site of publishedSites) {
+    console.log(
+      `已发布 adapters：${path.join(DIST, "adapters", site)} → ${path.join(os.homedir(), ".opencli", "clis", site)}`,
+    )
+  }
   return true
 }
 

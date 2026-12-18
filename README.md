@@ -41,9 +41,11 @@ node scripts/publish.mjs --allow-dirty   # 有未提交改动也照发（默认�
 - **gitea 命令**：`gitea/` 由 `npm link` 装成全局 `gitea`（指向 `dist/gitea`）；foreman 发布时
   会一并发布它，因为 `foreman/src/gitea.mjs` 直接 import `../../gitea/src/api.mjs`。
 - **opencli 适配器（补充通道）**：`adapters/gitea/*.js` 与 CLI 同名同参、同一份 `gitea/src/api.mjs`；
-  `scripts/publish.sh adapters` 会拷到 `dist/adapters/gitea` 并把 `~/.opencli/clis/gitea` 逐文件软链过去。
-  只在**令牌不可用**或**要取 REST 没有的字段**（关闭人 / 合并人 / activity 动态）时才走它，
-  其余命令不要两边重复跑。改完适配器要 `opencli daemon restart`。
+  `scripts/publish.mjs adapters` 会把 `adapters/<site>/*.js` 拷到 `dist/adapters/<site>` 并把
+  `~/.opencli/clis/<site>` 逐文件软链过去（gitea、teleagent 两个站点）。
+  gitea 适配器只在**令牌不可用**或**要取 REST 没有的字段**（关闭人 / 合并人 / activity 动态）时才走它，
+  其余命令不要两边重复跑；teleagent 适配器复用 Chrome 登录态（`opencli teleagent list/status/result/send`）。
+  改完适配器要 `opencli daemon restart`。
 - **令牌**：`~/.foreman/gitea-token`（chmod 600），或 `GITEA_TOKEN` 环境变量；生成入口是
   Gitea「设置 → 应用 → 管理 Access Token」，scopes 至少 issue / repository / organization 读写。
 

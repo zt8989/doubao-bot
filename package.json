@@ -6,6 +6,7 @@
   "description": "一个工程三个命令：dws（豆包会话）、foreman（接单编排）、gitea（REST CLI）",
   "scripts": {
     "test": "npm --prefix gitea test && npm --prefix dws test && npm --prefix foreman test",
+    "test:adapters": "node --test adapters/teleagent/test/*.test.mjs",
     "link:adapter": "node scripts/link-adapter.mjs"
   },
   "dependencies": {
