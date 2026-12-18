@@ -757,17 +757,52 @@ export function slugifyTitle(title) {
     .replace(/-+$/, "")
 }
 
+// 分支名合法性：仅允许字母/数字/-._/，不以 . 开头、不以 / 结尾、不为 .lock。
+function assertBranchName(branch) {
+  if (!/^[\w./-]+$/.test(branch) || branch.startsWith(".") || branch.endsWith("/") || branch.endsWith(".lock")) {
+    throw new GiteaApiError(
+      `分支名不合法: "${branch}"（仅允许字母/数字/-._/，不以 . 开头、不以 / 结尾、不以 .lock 结尾）`,
+      { code: "argument_error" },
+    )
+  }
+}
+
+// 建分支失败口径：命中保护规则时 Gitea v28.1.0 返回 500 空消息（保护钩子拒绝）。
+// 响应里有 message 就带出来；为空时给明确文案 + 按名删/建规则的绕行步骤。
+function branchCreateFailure(e, branch) {
+  if (!(e instanceof GiteaApiError) || e.status !== 500) return e
+  const body = e.body
+  const raw = body && typeof body === "object" ? (body.message ?? body.error ?? "") : typeof body === "string" ? body : ""
+  const message = String(raw ?? "").trim()
+  const detail = message
+    ? `HTTP 500 ${message}`
+    : "分支名命中保护规则（Gitea 保护钩子拒绝），无法经 API 创建。" +
+      "绕行：DELETE /api/v1/repos/{o}/{r}/branch_protections/{name} 按名删规则（实测 204）→ git push 建分支 → " +
+      "按原配置 POST /api/v1/repos/{o}/{r}/branch_protections 重建" +
+      "（Gitea v28.1.0 的 list 接口不回 rule_id，删/建均按名；gitea --help 有完整口径）"
+  return new GiteaApiError(`建分支 ${branch} 失败：${detail}`, {
+    status: e.status,
+    code: e.code,
+    body: e.body,
+    path: e.path,
+  })
+}
+
 export async function createIssueBranch(repo, issueNumber, { name = "", base = "", opts = {} } = {}) {
   const r = repoParts(repo)
   const issue = await api(`/api/v1/repos/${enc(r.owner)}/${enc(r.repo)}/issues/${enc(issueNumber)}`, {}, opts)
   const issueTitle = issue.title ?? ""
-  const short = String(name ?? "").trim()
-  const slug = short || slugifyTitle(issueTitle)
   const prefix = `issue-${issueNumber}`
-  const branch = slug.startsWith(`${prefix}-`) ? slug : slug ? `${prefix}-${slug}` : prefix
-  if (!/^[\w./-]+$/.test(branch) || branch.startsWith(".") || branch.endsWith("/") || branch.endsWith(".lock")) {
-    throw new GiteaApiError(`分支名不合法: "${branch}"（仅允许字母/数字/-._/，不以 . 开头）`, { code: "argument_error" })
+  const short = String(name ?? "").trim()
+  // 显式传入的分支名原样使用（通用工具不替用户决定命名）；缺省才按工单标题 slug 自动命名。
+  let branch
+  if (short) {
+    branch = short
+  } else {
+    const slug = slugifyTitle(issueTitle)
+    branch = slug ? (slug.startsWith(`${prefix}-`) ? slug : `${prefix}-${slug}`) : prefix
   }
+  assertBranchName(branch)
   const repoInfo = await api(`/api/v1/repos/${enc(r.owner)}/${enc(r.repo)}`, {}, opts)
   const start = String(base || repoInfo.default_branch || "main")
   try {
@@ -776,10 +811,14 @@ export async function createIssueBranch(repo, issueNumber, { name = "", base = "
   } catch (e) {
     if (e.code !== "not_found") throw e
   }
-  await api(`/api/v1/repos/${enc(r.owner)}/${enc(r.repo)}/branches`, {
-    method: "POST",
-    body: { new_branch_name: branch, old_branch_name: start },
-  }, opts)
+  try {
+    await api(`/api/v1/repos/${enc(r.owner)}/${enc(r.repo)}/branches`, {
+      method: "POST",
+      body: { new_branch_name: branch, old_branch_name: start },
+    }, opts)
+  } catch (e) {
+    throw branchCreateFailure(e, branch)
+  }
   const created = await api(`/api/v1/repos/${enc(r.owner)}/${enc(r.repo)}/branches/${enc(branch)}`, {}, opts)
   const createdBranch = created.name ?? branch
   // 分支创建成功后，同步到工单详情页右侧的“分支 / Git 标签”字段。

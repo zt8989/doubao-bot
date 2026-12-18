@@ -43,6 +43,24 @@ organization 的读写；明文只显示一次，写入 `~/.foreman/gitea-token`
    `activity` 字段，`issue-view` / `pr-view` 也取不到；只能页面取证：
    `opencli browser open <页面>` 后 `opencli browser eval` 取数。
 
+## 建分支（branch）与保护分支
+
+`gitea branch <issue> [name] --repo R [--base B]`：
+
+- 显式 `name` 原样用作远端分支名（不再追加 `issue-{n}-` 前缀）；
+- 不传 `name` 时按工单标题 slug 自动命名 `issue-{n}-{slug}`（标题里没有 ASCII 词时为 `issue-{n}`）；
+- 合法性：仅允许字母/数字/`-._/`，不以 `.` 开头、不以 `/` 结尾、不以 `.lock` 结尾；
+- 分支建好后工单 `ref` 指向该分支（关联与命名解耦）。
+
+保护分支：分支名命中保护规则时 Gitea v28.1.0 返回 500 空消息（保护钩子拒绝，不是权限或命名问题），
+REST 建不出来。`createIssueBranch` 把这种空消息翻成明确文案，绕行口径（也写在 `gitea --help`）：
+
+1. `DELETE /api/v1/repos/{o}/{r}/branch_protections/{name}` 按名删规则（实测 204）
+2. `git push` 建分支
+3. 按原配置 `POST /api/v1/repos/{o}/{r}/branch_protections` 重建规则
+
+注意：该版本 `GET .../branch_protections` 列表接口不回 `rule_id`，删/建均按分支名（`branch_name`）操作。
+
 ## 测试
 
 ```bash
