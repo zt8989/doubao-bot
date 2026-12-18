@@ -26,7 +26,11 @@
 | `assign <n> <user>` | 指派 | `--remove` 取消、`--repo*` |
 | `due <n> <date>` | 截止日 | `--repo*` |
 | `milestone-set <n> [ms]` | 设/清里程碑（工单与 PR 均可） | `--remove`、`--repo*` |
-| `branch <issue> [name]` | 按单建分支 `issue-{n}-{slug}` | `--repo*`、`--base` |
+| `branch <issue> [name]` | 按单建分支：显式 `name` 原样用作分支名，缺省 `issue-{n}-{slug}`；成功后工单 `ref` 指向该分支 | `--repo*`、`--base` |
+
+分支名仅允许字母/数字/`-._/`，不以 `.` 开头、不以 `/` 结尾、不以 `.lock` 结尾。
+命中保护规则时 Gitea v28.1.0 返回 500 空消息（保护钩子拒绝，REST 无法创建）；绕行口径见 `gitea --help`：
+`DELETE /branch_protections/{name}` 按名删规则（实测 204）→ `git push` → 按原配置 `POST /branch_protections` 重建。
 
 ## 写：PR
 

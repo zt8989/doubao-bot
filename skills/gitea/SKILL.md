@@ -65,6 +65,7 @@ close <n> --repo R ; reopen <n> --repo R        # 工单与 PR 共用编号，�
 pr --repo R --base <目标> --head <源> --title "标题" --body "md" [--draft]
 pr-merge <pr> --repo R [--style merge|rebase|squash] [--delete-branch]
 assign <n> <user> --repo R ; due <n> <date> --repo R ; milestone-set <n> <ms> --repo R
+branch <issue> [name] --repo R [--base B]   # 显式 name 原样建分支；缺省 issue-{n}-{slug}（保护规则绕行见 gitea --help）
 ```
 
 完整参数表（23 条命令）见 `references/commands.md`。

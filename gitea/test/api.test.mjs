@@ -96,7 +96,41 @@ test("editIssue：ref 更新工单右侧分支字段并保留返回值", async (
   assert.equal(out.ref, "fix/issue-7")
 })
 
-test("createIssueBranch：建分支后回写工单右侧 ref", async () => {
+test("createIssueBranch：显式传入的分支名原样使用，并回写工单右侧 ref", async () => {
+  let created = false
+  const fetchImpl = fakeFetch(({ method, path }) => {
+    if (method === "GET" && path === "/api/v1/repos/o/r/issues/7") return json(issue({ title: "Fix login" }))
+    if (method === "GET" && path === "/api/v1/repos/o/r") return json({ default_branch: "main" })
+    if (method === "GET" && path === "/api/v1/repos/o/r/branches/sit-20270107") {
+      return created ? json({ name: "sit-20270107" }) : json({ message: "not found" }, 404)
+    }
+    if (method === "POST" && path === "/api/v1/repos/o/r/branches") {
+      created = true
+      return json({ name: "sit-20270107" }, 201)
+    }
+    if (method === "PATCH" && path === "/api/v1/repos/o/r/issues/7") {
+      return json(issue({ ref: "sit-20270107" }))
+    }
+    return json({ message: "unexpected" }, 500)
+  })
+  const out = await api.createIssueBranch("o/r", 7, {
+    name: "sit-20270107",
+    base: "master",
+    opts: { settings: SETTINGS, fetchImpl },
+  })
+  const postIndex = fetchImpl.calls.findIndex((c) => c.method === "POST" && c.path === "/api/v1/repos/o/r/branches")
+  const patchIndex = fetchImpl.calls.findIndex((c) => c.method === "PATCH" && c.path === "/api/v1/repos/o/r/issues/7")
+  assert.ok(postIndex >= 0 && patchIndex > postIndex, "必须先建分支，再更新工单 ref")
+  assert.deepEqual(JSON.parse(fetchImpl.calls[postIndex].body), {
+    new_branch_name: "sit-20270107",
+    old_branch_name: "master",
+  })
+  assert.deepEqual(JSON.parse(fetchImpl.calls[patchIndex].body), { ref: "sit-20270107" })
+  assert.equal(out.branch, "sit-20270107")
+  assert.match(out.url, /\/src\/branch\/sit-20270107$/)
+})
+
+test("createIssueBranch：不传 name 时按工单标题自动命名 issue-{n}-{slug}", async () => {
   let created = false
   const fetchImpl = fakeFetch(({ method, path }) => {
     if (method === "GET" && path === "/api/v1/repos/o/r/issues/7") return json(issue({ title: "Fix login" }))
@@ -108,21 +142,83 @@ test("createIssueBranch：建分支后回写工单右侧 ref", async () => {
       created = true
       return json({ name: "issue-7-fix-login" }, 201)
     }
-    if (method === "PATCH" && path === "/api/v1/repos/o/r/issues/7") {
-      return json(issue({ ref: "issue-7-fix-login" }))
+    if (method === "PATCH" && path === "/api/v1/repos/o/r/issues/7") return json(issue({ ref: "issue-7-fix-login" }))
+    return json({ message: "unexpected" }, 500)
+  })
+  const out = await api.createIssueBranch("o/r", 7, { opts: { settings: SETTINGS, fetchImpl } })
+  assert.equal(out.branch, "issue-7-fix-login")
+  assert.equal(out.base, "main")
+  const post = fetchImpl.calls.find((c) => c.method === "POST" && c.path === "/api/v1/repos/o/r/branches")
+  assert.equal(JSON.parse(post.body).new_branch_name, "issue-7-fix-login")
+})
+
+test("createIssueBranch：中文标题无 ASCII 词时自动命名回落为纯 issue-{n}", async () => {
+  let created = false
+  const fetchImpl = fakeFetch(({ method, path }) => {
+    if (method === "GET" && path === "/api/v1/repos/o/r/issues/9") return json(issue({ number: 9, title: "修复登录" }))
+    if (method === "GET" && path === "/api/v1/repos/o/r") return json({ default_branch: "main" })
+    if (method === "GET" && path === "/api/v1/repos/o/r/branches/issue-9") {
+      return created ? json({ name: "issue-9" }) : json({ message: "not found" }, 404)
+    }
+    if (method === "POST" && path === "/api/v1/repos/o/r/branches") {
+      created = true
+      return json({ name: "issue-9" }, 201)
+    }
+    if (method === "PATCH" && path === "/api/v1/repos/o/r/issues/9") return json(issue({ number: 9, ref: "issue-9" }))
+    return json({ message: "unexpected" }, 500)
+  })
+  const out = await api.createIssueBranch("o/r", 9, { opts: { settings: SETTINGS, fetchImpl } })
+  assert.equal(out.branch, "issue-9")
+})
+
+test("createIssueBranch：非法分支名直接拒绝，不发建分支请求", async () => {
+  for (const bad of [".hidden", "trail/", "name.lock", "has space", "bad!name", "中文"]) {
+    const fetchImpl = fakeFetch(({ path }) => {
+      if (path === "/api/v1/repos/o/r/issues/7") return json(issue({ title: "Fix login" }))
+      return json({ message: "unexpected" }, 500)
+    })
+    await assert.rejects(
+      api.createIssueBranch("o/r", 7, { name: bad, opts: { settings: SETTINGS, fetchImpl } }),
+      (e) => e instanceof GiteaApiError && e.code === "argument_error" && e.message.includes("分支名不合法"),
+      `应拒绝非法分支名: ${bad}`,
+    )
+    assert.equal(fetchImpl.calls.some((c) => c.method === "POST"), false, `不应为 ${bad} 发 POST`)
+  }
+})
+
+test("createIssueBranch：保护规则 500 空消息给出明确口径与绕行步骤", async () => {
+  const fetchImpl = fakeFetch(({ method, path }) => {
+    if (method === "GET" && path === "/api/v1/repos/o/r/issues/7") return json(issue({ title: "Fix login" }))
+    if (method === "GET" && path === "/api/v1/repos/o/r") return json({ default_branch: "main" })
+    if (method === "GET" && path.endsWith("/branches/sit-20270107")) return json({ message: "not found" }, 404)
+    if (method === "POST" && path === "/api/v1/repos/o/r/branches") return new Response("", { status: 500, statusText: "Internal Server Error" })
+    return json({ message: "unexpected" }, 500)
+  })
+  await assert.rejects(
+    api.createIssueBranch("o/r", 7, { name: "sit-20270107", opts: { settings: SETTINGS, fetchImpl } }),
+    (e) =>
+      e instanceof GiteaApiError &&
+      e.status === 500 &&
+      /分支名命中保护规则（Gitea 保护钩子拒绝），无法经 API 创建/.test(e.message) &&
+      /DELETE \/api\/v1\/repos\/\{o\}\/\{r\}\/branch_protections\/\{name\}/.test(e.message) &&
+      /POST \/api\/v1\/repos\/\{o\}\/\{r\}\/branch_protections/.test(e.message),
+  )
+})
+
+test("createIssueBranch：500 带 message 时把响应 message 透出来", async () => {
+  const fetchImpl = fakeFetch(({ method, path }) => {
+    if (method === "GET" && path === "/api/v1/repos/o/r/issues/7") return json(issue({ title: "Fix login" }))
+    if (method === "GET" && path === "/api/v1/repos/o/r") return json({ default_branch: "main" })
+    if (method === "GET" && path.endsWith("/branches/fix-x")) return json({ message: "not found" }, 404)
+    if (method === "POST" && path === "/api/v1/repos/o/r/branches") {
+      return json({ message: "protected branch hook declined" }, 500)
     }
     return json({ message: "unexpected" }, 500)
   })
-  const out = await api.createIssueBranch("o/r", 7, {
-    name: "fix-login",
-    base: "sit-20261126",
-    opts: { settings: SETTINGS, fetchImpl },
-  })
-  const createIndex = fetchImpl.calls.findIndex((c) => c.method === "POST" && c.path === "/api/v1/repos/o/r/branches")
-  const patchIndex = fetchImpl.calls.findIndex((c) => c.method === "PATCH" && c.path === "/api/v1/repos/o/r/issues/7")
-  assert.ok(createIndex >= 0 && patchIndex > createIndex, "必须先建分支，再更新工单 ref")
-  assert.deepEqual(JSON.parse(fetchImpl.calls[patchIndex].body), { ref: "issue-7-fix-login" })
-  assert.equal(out.branch, "issue-7-fix-login")
+  await assert.rejects(
+    api.createIssueBranch("o/r", 7, { name: "fix-x", opts: { settings: SETTINGS, fetchImpl } }),
+    (e) => e instanceof GiteaApiError && e.status === 500 && /protected branch hook declined/.test(e.message),
+  )
 })
 
 test("editIssueLabels：--label-add needs-triage 用组织标签 id 发 POST", async () => {
