@@ -2,6 +2,7 @@
   "name": "doubao-bot-workspace",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "一个工程三个命令：dws（豆包会话）、foreman（接单编排）、gitea（REST CLI）",
   "scripts": {
     "test": "npm --prefix gitea test && npm --prefix dws test && npm --prefix foreman test",
